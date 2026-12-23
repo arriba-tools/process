@@ -244,14 +244,18 @@ fn no_job_is_paused_past_at_most() {
 #[cfg(unix)]
 #[test]
 fn a_shell_with_job_control_outlives_a_pause_of_its_job() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let token = &job_token("job-control");
     let job = format!("sh -c 'ulimit -t 60; while :; do :; done' {token}");
     let script = dir.path().join("job-script");
     let text = format!("#!/bin/bash\nset -m\n{job}\nexit 9\n");
-    std::fs::write(&script, text).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Linux does not run a file that is open for writing, as it would be here in every process that
+    // another test starts meanwhile. So a process of its own writes it.
+    let write = "printf %s \"$1\" > \"$0\" && chmod +x \"$0\"";
+    let written = Command::new("sh")
+        .args(["-c", write, &path(&script), &text])
+        .status();
+    assert!(written.unwrap().success());
     let mut shell = Command::new(&script).spawn().unwrap();
     until("busy", || running(dir.path(), token) == 1);
     let output = pausing(dir.path(), &["pause", "--full", token, "--above=1%", "--"])
