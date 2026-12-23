@@ -1,0 +1,117 @@
+# process-arriba
+
+A command line tool that pauses the jobs keeping a machine busy while a command runs, then resumes
+them. It is for people and coding agents who need a quiet machine for a benchmark and cannot lose the
+work already running on it.
+
+```
+process-arriba pause --dry-run
+process-arriba pause -- ./bench
+process-arriba pause --full 'train\.py' --except eval -- ./bench
+process-arriba resume
+```
+
+## Install
+
+Download a binary from the [releases](https://github.com/arriba-tools/process/releases) and put it
+on your `PATH`, or build it from source:
+
+```
+cargo install --git https://github.com/arriba-tools/process
+```
+
+`process-arriba upgrade` replaces the binary with the latest release, once it matches the digest
+GitHub publishes for it and runs. It then exports the installed skills again. `--check` only reports
+whether a newer release is out. Set `GH_TOKEN` to lift GitHub's rate limit for anonymous calls.
+
+## Use with Claude
+
+`process-arriba --skill` prints a guide written for coding agents: when to pause a machine's jobs,
+how to do it without losing any, and what each exit status means. It always describes the
+installed version.
+
+The guide is a skill, served through the flags of the
+[Skillflag](https://github.com/osolmaz/skillflag) convention:
+
+| Command | Prints |
+|---------|--------|
+| `process-arriba --skill list` | Each skill's ID and summary, or with `--json` its version and digest too |
+| `process-arriba --skill show <ID>` | One skill's `SKILL.md` |
+| `process-arriba --skill export <ID>` | One skill's directory as a tar stream |
+
+| Skill | Use |
+|-------|-----|
+| `process-arriba` | The guide to the commands, which `--skill` alone prints |
+
+An agent reads a skill with `show`. To install one instead, unpack an export into the agent's
+skills directory, or pipe it to a Skillflag installer:
+
+```
+mkdir -p ~/.claude/skills
+process-arriba --skill export process-arriba | tar -x -C ~/.claude/skills
+```
+
+An installed copy does not follow the binary. `process-arriba upgrade` exports the skills under
+`~/.claude/skills` again, and after any other upgrade, export them again yourself.
+
+Add this line to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arriba` rather than
+`kill -STOP`:
+
+```
+* Use `process-arriba pause -- COMMAND` to pause a machine's busy jobs while a benchmark runs, and `process-arriba resume` to end a pause early. Never stop jobs with `kill -STOP`, since a job's shell may exit and take the job with it. Run `process-arriba --skill` for a guide to the commands.
+```
+
+## Usage
+
+| Command | Does |
+|---------|------|
+| `pause -- COMMAND...` | Pauses this user's busy jobs while the command runs, then resumes them |
+| `pause <PATTERN> -- COMMAND...` | Pauses only the busy jobs that match, by name or with `--full` by command line |
+| `pause --dry-run` | Prints the jobs a pause would stop, and stops none |
+| `resume` | Resumes the jobs a pause stopped, to end it early or after it was killed |
+
+`pause` is for a benchmark on a machine that never goes idle. A job is busy above `--above`, 20% of one
+CPU by default, and jobs that turn busy while the command runs are paused too. `--except <PATTERN>`
+leaves a job running. The jobs are resumed when the command ends, after `--at-most` (2 hours by
+default), or when process-arriba is stopped or killed. The command's exit status becomes
+process-arriba's.
+
+Only processes of the user who runs it are paused. System programs, installed apps, terminals,
+remote sessions, and coding agents go on running, and so does what the command starts, unless it
+detaches within seconds. On Windows compilers and apps are installed in the same place, so only
+Microsoft's own apps are known as such, and others need `--except`.
+
+A shell with job control stops waiting for a job that is paused, and may exit and take the job with
+it. So the shell that started a job is paused before it and resumed after it. A job is left running,
+and named, when its shell cannot stay paused: when that shell also runs `pause`, or sits in a tmux or
+screen window, which resumes it at once.
+
+A paused job is not harmed, but clocks go on: a time limit on it, or a server it talks to, may run
+out. The jobs paused right now are listed in `~/.local/state/process-arriba/pause.json`, under
+`$XDG_STATE_HOME` instead of `~/.local/state` when that is set, or in `%LOCALAPPDATA%\process-arriba` on
+Windows. Look there before treating a stopped job as broken.
+
+To pause jobs on another machine, run the command there, as in
+`ssh box process-arriba pause -- ./bench`.
+
+## Exit status
+
+| Status | Meaning |
+|--------|---------|
+| 0 | Done |
+| 1 | process-arriba failed |
+| 2 | Bad arguments |
+
+A pause ends with the status of the command after `--`, or with 127 or 126 when that command cannot
+be found or run.
+
+## Development
+
+```
+cargo build --release
+cargo test
+```
+
+## License
+
+MIT
