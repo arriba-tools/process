@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::fs;
+use std::mem::zeroed;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::time::Duration;
@@ -49,9 +50,26 @@ pub fn started(pid: u32) -> Option<u64> {
     (!matches!(state, 'Z' | 'X')).then_some(started)
 }
 
+/// Clock ticks in a second, which /proc counts time in.
+fn ticks() -> f64 {
+    unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64
+}
+
+/// The time since a process started, which /proc gives as ticks since the machine started.
+pub fn age(started: u64) -> Duration {
+    let mut now: libc::timespec = unsafe { zeroed() };
+    unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) };
+    let now = Duration::new(now.tv_sec as u64, now.tv_nsec as u32);
+    now.saturating_sub(Duration::from_secs_f64(started as f64 / ticks()))
+}
+
+pub fn session(pid: u32) -> Option<String> {
+    parse::session(&fs::read(format!("/proc/{pid}/environ")).ok()?)
+}
+
 pub fn tasks() -> Result<Vec<Task>> {
     let me = unsafe { libc::geteuid() };
-    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
+    let per_second = ticks();
     let mut out = Vec::new();
     for ProcInfo { pid, ppid, name } in processes()? {
         let folder = format!("/proc/{pid}");

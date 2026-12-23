@@ -25,6 +25,19 @@ pub fn pid_times(text: &str) -> Option<(u64, u64)> {
     Some((at(11)? + at(12)?, at(19)?))
 }
 
+/// The variable Claude Code names a session in, for every command the session runs.
+pub const SESSION_VAR: &str = "CLAUDE_CODE_SESSION_ID";
+
+/// The session ID among `NAME=value` strings that each end in a zero byte. An environment holds
+/// secrets, so no other variable leaves this.
+pub fn session(environ: &[u8]) -> Option<String> {
+    environ.split(|&b| b == 0).find_map(|entry| {
+        let id = entry.strip_prefix(SESSION_VAR.as_bytes())?;
+        let id = std::str::from_utf8(id.strip_prefix(b"=")?).ok()?;
+        (!id.is_empty()).then(|| id.to_string())
+    })
+}
+
 /// The arguments in a macOS KERN_PROCARGS2 buffer: the argument count, the executable's path,
 /// NUL padding, then the arguments, each ending in a NUL.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -41,6 +54,19 @@ pub fn procargs2(buf: &[u8]) -> Option<String> {
         .map(|arg| String::from_utf8_lossy(arg).into_owned())
         .collect();
     (!args.is_empty()).then(|| args.join(" "))
+}
+
+/// The environment in a macOS KERN_PROCARGS2 buffer, which follows the arguments.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn procargs2_environ(buf: &[u8]) -> Option<&[u8]> {
+    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    let mut rest = &buf[4..];
+    rest = &rest[rest.iter().position(|&b| b == 0)?..];
+    rest = &rest[rest.iter().position(|&b| b != 0)?..];
+    for _ in 0..argc {
+        rest = &rest[rest.iter().position(|&b| b == 0)? + 1..];
+    }
+    Some(rest)
 }
 
 #[cfg(test)]
@@ -67,5 +93,17 @@ mod tests {
         buf.extend(b"/usr/bin/python3\0\0\0\0python3\0run.py\0--fast\0PATH=/bin\0");
         assert_eq!(procargs2(&buf).as_deref(), Some("python3 run.py --fast"));
         assert_eq!(procargs2(&[1, 0]), None);
+    }
+
+    #[test]
+    fn a_session_is_read_from_the_environment_and_not_the_arguments() {
+        let mut buf = 2i32.to_ne_bytes().to_vec();
+        buf.extend(b"/bin/x\0\0\0x\0CLAUDE_CODE_SESSION_ID=argument\0");
+        let args_only = buf.clone();
+        buf.extend(b"HOME=/me\0CLAUDE_CODE_SESSION_ID=5f3a\0TOKEN=secret\0");
+        let id = |buf: &[u8]| session(procargs2_environ(buf)?);
+        assert_eq!(id(&buf).as_deref(), Some("5f3a"));
+        assert_eq!(id(&args_only), None);
+        assert_eq!(session(b"CLAUDE_CODE_SESSION_ID=\0"), None);
     }
 }

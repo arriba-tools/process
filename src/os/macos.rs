@@ -3,9 +3,9 @@
 use anyhow::{Result, bail};
 use std::mem::{size_of, zeroed};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{ProcInfo, Task};
+use super::{ProcInfo, Task, parse};
 
 unsafe extern "C" {
     fn mach_timebase_info(info: *mut MachTimebase) -> libc::c_int;
@@ -95,6 +95,18 @@ pub fn started(pid: u32) -> Option<u64> {
     (info.pbi_status != SZOMB).then(|| start_of(&info))
 }
 
+/// The time since a process started, which macOS gives in microseconds since 1970.
+pub fn age(started: u64) -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default()
+        .saturating_sub(Duration::from_micros(started))
+}
+
+/// Unknown for macOS's own programs, such as /bin/sh, whose environment it hides.
+pub fn session(pid: u32) -> Option<String> {
+    parse::session(parse::procargs2_environ(&procargs2(pid)?)?)
+}
+
 pub fn tasks() -> Result<Vec<Task>> {
     let me = unsafe { libc::geteuid() };
     let mut out = Vec::new();
@@ -154,8 +166,12 @@ fn program(pid: u32) -> Option<String> {
     (len > 0).then(|| String::from_utf8_lossy(&buf[..len as usize]).into_owned())
 }
 
-/// A process's arguments from KERN_PROCARGS2, readable for the user's own processes.
 pub fn cmdline(pid: u32) -> Option<String> {
+    parse::procargs2(&procargs2(pid)?)
+}
+
+/// A process's KERN_PROCARGS2 buffer, readable for the user's own processes.
+fn procargs2(pid: u32) -> Option<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     let mut size = 0usize;
     let sizing = unsafe {
@@ -185,7 +201,8 @@ pub fn cmdline(pid: u32) -> Option<String> {
     if read != 0 {
         return None;
     }
-    super::parse::procargs2(&buf[..size])
+    buf.truncate(size);
+    Some(buf)
 }
 
 /// Processes watched through a kqueue, which reports each one's exit.

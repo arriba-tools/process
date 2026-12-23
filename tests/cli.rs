@@ -1,7 +1,7 @@
 //! Whole pauses, run through the built binary on jobs the tests start themselves.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_process-arriba");
@@ -265,4 +265,111 @@ fn a_shell_with_job_control_outlives_a_pause_of_its_job() {
     shell.wait().unwrap();
     assert!(listed.contains("the shell that started"), "{listed}");
     assert_eq!((early, after), (None, 1), "{listed}");
+}
+
+/// Not a test, but the process the tests below look for, which macOS does not hide the environment of.
+/// It starts the next one with its first word taken off, then runs until it is killed.
+#[test]
+#[ignore = "started by other tests"]
+fn worker() {
+    let Ok(words) = std::env::var("WORKER") else {
+        return;
+    };
+    let mut child = words
+        .split_once(' ')
+        .map(|(_, rest)| start_worker(rest, None));
+    std::thread::sleep(Duration::from_secs(30));
+    let _ = child.as_mut().map(Child::kill);
+}
+
+/// Start a worker for each word, each below the one before. The words are on its command line.
+fn start_worker(words: &str, session: Option<&str>) -> Child {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["worker", "--exact", "--ignored", "--skip", words])
+        .env("WORKER", words)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(session) = session {
+        command.env("CLAUDE_CODE_SESSION_ID", session);
+    }
+    command.spawn().unwrap()
+}
+
+/// The processes `list` finds with these arguments, run in `session`.
+fn listed(session: &str, args: &[&str]) -> Vec<serde_json::Value> {
+    let output = Command::new(BIN)
+        .args(["--json", "list"])
+        .args(args)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    json(&output)["processes"].as_array().unwrap().clone()
+}
+
+fn pids(list: &[serde_json::Value]) -> Vec<u64> {
+    let mut pids: Vec<u64> = list.iter().map(|p| p["pid"].as_u64().unwrap()).collect();
+    pids.sort();
+    pids
+}
+
+#[test]
+fn a_list_names_the_session_that_started_each_process() {
+    let token = &job_token("own");
+    let (here, there) = ("11111111-here", "22222222-there");
+    let mut mine = start_worker(token, Some(here));
+    let mut other = start_worker(token, Some(there));
+    let all = listed(here, &["--full", token]);
+    let own = listed(here, &["--full", token, "--mine"]);
+    let old = listed(here, &["--full", token, "--older-than", "1h"]);
+    for child in [&mut mine, &mut other] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert_eq!(pids(&all).len(), 2, "{all:?}");
+    let of = |pid: u32| all.iter().find(|p| p["pid"] == pid).unwrap();
+    assert_eq!(of(mine.id())["session"], here);
+    assert_eq!(of(mine.id())["mine"], true);
+    assert_eq!(of(mine.id())["orphan"], false);
+    assert_eq!(of(other.id())["session"], there);
+    assert_eq!(of(other.id())["mine"], false);
+    assert!(of(mine.id())["age_seconds"].as_u64().unwrap() < 20);
+    assert_eq!(pids(&own), [u64::from(mine.id())]);
+    assert!(old.is_empty(), "{old:?}");
+}
+
+#[test]
+fn a_tree_is_listed_down_to_a_depth() {
+    let session = &job_token("tree");
+    let mut top = start_worker("top middle bottom", Some(session));
+    let pid = top.id().to_string();
+    let mut tree = Vec::new();
+    until("three levels", || {
+        tree = listed(session, &["--under", &pid]);
+        tree.len() == 3
+    });
+    let children = listed(session, &["--children", &pid]);
+    let two = listed(session, &["--under", &pid, "--depth=1"]);
+    // Ending the top leaves the ones below without the process that started them.
+    top.kill().unwrap();
+    top.wait().unwrap();
+    let orphans = listed(session, &["--orphans", "--mine"]);
+    for pid in pids(&tree) {
+        let mut kill = match cfg!(windows) {
+            true => Command::new("taskkill"),
+            false => Command::new("kill"),
+        };
+        let pid = pid.to_string();
+        let args: &[&str] = if cfg!(windows) {
+            &["/F", "/PID", &pid]
+        } else {
+            &[&pid]
+        };
+        let _ = kill.args(args).output();
+    }
+    assert_eq!(children.len(), 1, "{children:?}");
+    assert_eq!(children[0]["parent"], top.id());
+    assert_eq!(two.len(), 2, "{two:?}");
+    assert_eq!(pids(&orphans), pids(&children));
 }
