@@ -1,6 +1,6 @@
 //! Choosing processes, the same way for every command.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -8,9 +8,10 @@ use std::time::Duration;
 use crate::cli::ChooseArgs;
 use crate::os::{self, Task};
 use crate::session::Sessions;
-use crate::tasks::{Id, id};
+use crate::tasks::{Id, MEASURE, Meter, callers, descendants, id};
 
 /// Which processes a command is about, by what they are called and how busy they are.
+#[derive(Clone)]
 pub struct Rules {
     pub pattern: Option<Regex>,
     pub except: Vec<Regex>,
@@ -19,7 +20,7 @@ pub struct Rules {
 }
 
 impl Rules {
-    pub fn new(args: &ChooseArgs, above: f64) -> Result<Rules> {
+    fn new(args: &ChooseArgs, above: f64) -> Result<Rules> {
         let regex =
             |text: &String| Regex::new(text).with_context(|| format!("{text} is not a pattern"));
         Ok(Rules {
@@ -42,24 +43,38 @@ impl Rules {
         }
     }
 
+    fn named(&self, task: &Task) -> bool {
+        let pattern = self.pattern.as_ref();
+        pattern.is_none_or(|pattern| pattern.is_match(&self.text(task)))
+    }
+
     /// Whether the patterns choose a process.
     pub fn matches(&self, task: &Task) -> bool {
+        self.named(task) && !self.excepts(task)
+    }
+
+    /// Whether the pattern may be about the waits for a process as well as the process. A wait holds
+    /// the pattern it waits for on its command line.
+    fn wants_waits(&self) -> bool {
         let pattern = self.pattern.as_ref();
-        pattern.is_none_or(|pattern| pattern.is_match(&self.text(task))) && !self.excepts(task)
+        !self.full || pattern.is_none_or(|pattern| pattern.as_str().contains("arriba"))
     }
 }
 
-/// Which processes a command is about, by where they came from and when.
-pub struct Scope {
+/// The processes the choosing options are about, found again in each list of what runs.
+pub struct Search {
+    pub rules: Rules,
     /// The session whose processes count.
     mine: Option<String>,
+    pids: Vec<u32>,
     orphans: bool,
     older_than: Duration,
-    tree: Option<Tree>,
+    under: Option<Tree>,
+    tree: bool,
 }
 
-impl Scope {
-    pub fn new(args: &ChooseArgs, list: &[Task]) -> Result<Scope> {
+impl Search {
+    pub fn new(args: &ChooseArgs, above: Option<f64>, list: &[Task]) -> Result<Search> {
         let mine = match args.mine {
             true => Some(
                 Sessions::current()
@@ -67,33 +82,108 @@ impl Scope {
             ),
             false => None,
         };
-        let tree = match (args.under, args.children) {
+        let under = match (args.under, args.children) {
             (Some(pid), _) => Some(Tree::new(list, pid, args.depth, true)?),
             (_, Some(pid)) => Some(Tree::new(list, pid, Some(1), false)?),
             _ => None,
         };
-        Ok(Scope {
+        if let Some(pid) = args
+            .pid
+            .iter()
+            .find(|&&pid| list.iter().all(|t| t.pid != pid))
+        {
+            bail!("No process {pid}");
+        }
+        Ok(Search {
+            rules: Rules::new(args, above.unwrap_or(f64::NEG_INFINITY))?,
             mine,
+            pids: args.pid.clone(),
             orphans: args.orphans,
             older_than: args.older_than.unwrap_or_default(),
-            tree,
+            under,
+            tree: args.tree,
         })
     }
 
-    pub fn within(&mut self, list: &[Task]) -> HashSet<Id> {
-        if let Some(tree) = &mut self.tree {
-            tree.grow(list);
+    /// Which sessions started what, read only when an option here is about them.
+    pub fn sessions(&self, list: &[Task]) -> Sessions {
+        match self.mine.is_some() || self.orphans {
+            true => Sessions::read(list),
+            false => Sessions::default(),
         }
-        let needs_sessions = self.mine.is_some() || self.orphans;
-        let sessions = needs_sessions.then(|| Sessions::read(list));
-        let session = |task: &Task| sessions.as_ref()?.of(task.pid);
-        list.iter()
-            .filter(|t| self.tree.as_ref().is_none_or(|tree| tree.holds(id(t))))
-            .filter(|t| self.mine.is_none() || session(t) == self.mine.as_deref())
-            .filter(|t| !self.orphans || session(t).is_some() && is_orphan(t, list))
+    }
+
+    /// The processes chosen, before how busy they are is looked at. A search never finds the call
+    /// that makes it.
+    pub fn find(&mut self, list: &[Task], sessions: &Sessions) -> HashSet<Id> {
+        if let Some(under) = &mut self.under {
+            under.grow(list);
+        }
+        let picked = list
+            .iter()
+            .filter(|t| t.mine)
+            .filter(|t| self.pids.is_empty() || self.pids.contains(&t.pid))
+            .filter(|t| self.under.as_ref().is_none_or(|under| under.holds(id(t))))
+            .filter(|t| !self.orphans || sessions.of(t.pid).is_some() && is_orphan(t, list))
             .filter(|t| self.older_than.is_zero() || os::age(t.started) > self.older_than)
+            .filter(|t| self.rules.named(t));
+        let found: HashSet<Id> = match self.tree {
+            true => picked.flat_map(|t| descendants(list, t.pid)).collect(),
+            false => picked.map(id).collect(),
+        };
+        let callers = callers(list, std::process::id(), self.rules.wants_waits(), |t| {
+            self.rules.full.then(|| os::cmdline(t.pid)).flatten()
+        });
+        list.iter()
+            .filter(|t| t.mine && found.contains(&id(t)) && !callers.contains(&t.pid))
+            .filter(|t| self.mine.is_none() || sessions.of(t.pid) == self.mine.as_deref())
+            .filter(|t| !self.rules.excepts(t))
             .map(id)
             .collect()
+    }
+
+    /// The processes chosen that are busy enough, the busiest first, with the share of one CPU each
+    /// uses, measured only when `measure` or an option asks for it.
+    pub fn look(&mut self, measure: bool) -> Result<Found> {
+        let mut list = os::tasks()?;
+        let mut shares = HashMap::new();
+        if measure || self.rules.above.is_finite() {
+            let mut meter = Meter::new(&list);
+            std::thread::sleep(MEASURE);
+            list = os::tasks()?;
+            shares = meter.shares(&list);
+        }
+        let sessions = Sessions::read(&list);
+        let chosen = self.find(&list, &sessions);
+        let share = |task: &Task| shares.get(&task.pid).copied().unwrap_or(0.0);
+        let mut found: Vec<(Id, f64)> = list
+            .iter()
+            .filter(|t| chosen.contains(&id(t)))
+            .map(|t| (id(t), share(t)))
+            .filter(|&(_, share)| share > self.rules.above)
+            .collect();
+        found.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(b.started.cmp(&a.started)));
+        Ok(Found {
+            list,
+            sessions,
+            found,
+        })
+    }
+}
+
+/// What a search found, with the list it was found in.
+pub struct Found {
+    pub list: Vec<Task>,
+    pub sessions: Sessions,
+    found: Vec<(Id, f64)>,
+}
+
+impl Found {
+    pub fn tasks(&self) -> impl Iterator<Item = (&Task, f64)> {
+        let by_id: HashMap<Id, &Task> = self.list.iter().map(|t| (id(t), t)).collect();
+        self.found
+            .iter()
+            .map(move |(id, share)| (by_id[id], *share))
     }
 }
 

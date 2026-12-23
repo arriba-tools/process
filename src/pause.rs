@@ -18,16 +18,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::choose::{Rules, Scope};
+use crate::choose::{Rules, Search};
 use crate::cli::{PauseArgs, ResumeArgs};
 use crate::os::{self, PidWatch, Task};
 use crate::output;
 use crate::session::Sessions;
-use crate::tasks::{Id, Meter, SHELLS, descendants, goes_by, id, short_line};
+use crate::tasks::{Id, MEASURE, Meter, SHELLS, descendants, goes_by, id, short_line};
 use crate::units::duration_text;
-
-/// The time each search for busy jobs measures CPU use over before the command starts.
-pub const MEASURE: Duration = Duration::from_secs(1);
 
 /// The time between searches while the command runs, long enough not to disturb it.
 const SEARCH: Duration = Duration::from_secs(5);
@@ -423,8 +420,9 @@ fn is_job(task: &Task) -> bool {
 
 /// Finds the busy jobs to pause.
 struct Finder {
+    search: Search,
+    /// The rules without the pattern, since what the pattern chose may include what is below it.
     rules: Rules,
-    scope: Scope,
     meter: Meter,
     /// The processes the command started, kept since one whose parent exits loses its place.
     ours: HashSet<Id>,
@@ -433,9 +431,13 @@ struct Finder {
 impl Finder {
     fn new(args: &PauseArgs) -> Result<Finder> {
         let list = os::tasks()?;
+        let search = Search::new(&args.choose, Some(args.above), &list)?;
         Ok(Finder {
-            rules: Rules::new(&args.choose, args.above)?,
-            scope: Scope::new(&args.choose, &list)?,
+            rules: Rules {
+                pattern: None,
+                ..search.rules.clone()
+            },
+            search,
             meter: Meter::new(&list),
             ours: HashSet::new(),
         })
@@ -447,8 +449,8 @@ impl Finder {
         let me = std::process::id();
         self.ours.extend(descendants(&list, me));
         let mut jobs = jobs(&list, &shares, &self.ours, me, &self.rules);
-        let within = self.scope.within(&list);
-        jobs.retain(|job| within.contains(&job.id));
+        let chosen = self.search.find(&list, &self.search.sessions(&list));
+        jobs.retain(|job| chosen.contains(&job.id));
         Ok(jobs)
     }
 }

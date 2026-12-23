@@ -6,6 +6,7 @@
 //! - `tasks()`, every process with its owner, start, and CPU time, and `cmdline(pid)`
 //! - `started(pid)`, when a running process started, and `age(started)`, how long ago that was
 //! - `session(pid)`, the Claude session its environment names
+//! - `ask_to_end(pid)` and `force_to_end(pid)`
 //! - `suspend(pid)` and `resume(pid)`, and `detach(command)`, which starts one that outlives this
 //! - `catch_signals()`, `caught_signal()`, `pass_on(signal, pid)`, and `exit_as(status)`
 

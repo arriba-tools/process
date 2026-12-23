@@ -1,5 +1,6 @@
 mod choose;
 mod cli;
+mod kill;
 mod list;
 mod os;
 mod output;
@@ -74,6 +75,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Pause(args) => pause::run(&args, cli.json),
         Command::List(args) => list::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
+        Command::Kill(args) if !args.choose.names_some() => Cli::command()
+            .error(
+                ErrorKind::MissingRequiredArgument,
+                "kill needs a PATTERN, --pid, --under, --children, or --orphans",
+            )
+            .exit(),
+        Command::Kill(args) => kill::run(&args, cli.json),
         Command::Status => pause::status(cli.json).map(|()| ExitCode::SUCCESS),
         Command::Resume(args) => pause::resume(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Upgrade(args) => upgrade::run(&args, cli.json).map(|()| ExitCode::SUCCESS),

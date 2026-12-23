@@ -6,7 +6,7 @@ use crate::units;
 #[derive(Parser)]
 #[command(
     name = "process-arriba",
-    about = "List processes with who started each, and pause a machine's busy jobs while a command runs",
+    about = "List processes with who started each, end only your own, and pause a machine's busy jobs",
     version,
     after_help = EXIT_STATUS
 )]
@@ -27,8 +27,9 @@ pub struct Cli {
 const EXIT_STATUS: &str = "\
 Exit status:
   0  Done
-  1  process-arriba failed
+  1  process-arriba failed, or kill could not end something
   2  Bad arguments
+  3  kill ended nothing, since it is not this session's or too many match
 
 A pause ends with the status of the command after --.";
 
@@ -36,6 +37,8 @@ A pause ends with the status of the command after --.";
 pub enum Command {
     /// List processes, with the Claude session that started each
     List(ListArgs),
+    /// End processes this session started, first by asking and then by force
+    Kill(KillArgs),
     /// Pause this user's busy jobs while a command runs, then resume them
     Pause(PauseArgs),
     /// Resume the jobs a pause stopped, to end it early or after it was killed
@@ -68,6 +71,14 @@ pub struct ChooseArgs {
     #[arg(long)]
     pub mine: bool,
 
+    /// Only the process with this ID. Can be given more than once
+    #[arg(long, value_name = "PID")]
+    pub pid: Vec<u32>,
+
+    /// Add everything below each process chosen
+    #[arg(long)]
+    pub tree: bool,
+
     /// Only this process and everything below it
     #[arg(long, value_name = "PID", conflicts_with = "children")]
     pub under: Option<u32>,
@@ -89,8 +100,49 @@ pub struct ChooseArgs {
     pub older_than: Option<Duration>,
 }
 
+impl ChooseArgs {
+    /// Whether these say which processes are meant, rather than only narrow every process down.
+    pub fn names_some(&self) -> bool {
+        self.pattern.is_some()
+            || !self.pid.is_empty()
+            || self.under.is_some()
+            || self.children.is_some()
+            || self.orphans
+    }
+}
+
 #[derive(Args)]
 pub struct ListArgs {
+    /// Only processes using more than this share of one CPU
+    #[arg(long, value_name = "PERCENT", value_parser = units::percent, help_heading = CHOOSING)]
+    pub above: Option<f64>,
+
+    #[command(flatten)]
+    pub choose: ChooseArgs,
+}
+
+#[derive(Args)]
+#[command(after_help = "Exit status:
+  0  Everything that matches and is this session's has ended, or nothing matches
+  1  Something could not be ended
+  3  Nothing was ended, since it is not this session's or more than --limit match")]
+pub struct KillArgs {
+    /// Refuse to end any when more than this many match
+    #[arg(long, value_name = "N", default_value_t = 5)]
+    pub limit: usize,
+
+    /// Time a process gets to end by itself before it is ended by force
+    #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = units::duration)]
+    pub grace: Duration,
+
+    /// Also end what other sessions, or no known session, started
+    #[arg(long, conflicts_with = "mine")]
+    pub any: bool,
+
+    /// Print what would end, and end none
+    #[arg(long)]
+    pub dry_run: bool,
+
     /// Only processes using more than this share of one CPU
     #[arg(long, value_name = "PERCENT", value_parser = units::percent, help_heading = CHOOSING)]
     pub above: Option<f64>,

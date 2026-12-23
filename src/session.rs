@@ -29,8 +29,11 @@ fn read_file(pid: u32) -> Option<File> {
     serde_json::from_slice(&bytes).ok()
 }
 
+#[derive(Default)]
 pub struct Sessions {
     by_pid: HashMap<u32, String>,
+    /// The session each Claude runs, rather than the one it was started from.
+    claudes: HashMap<u32, String>,
     names: HashMap<String, String>,
 }
 
@@ -53,6 +56,7 @@ impl Sessions {
         }
         Sessions {
             by_pid: trace(list, env.collect(), &claudes),
+            claudes,
             names,
         }
     }
@@ -65,6 +69,11 @@ impl Sessions {
         self.names.get(self.of(pid)?).map(String::as_str)
     }
 
+    /// The session a Claude runs, or None for any other process.
+    pub fn held_by(&self, pid: u32) -> Option<&str> {
+        self.claudes.get(&pid).map(String::as_str)
+    }
+
     pub fn is_current(&self, pid: u32) -> bool {
         self.of(pid).is_some() && self.of(pid) == Self::current().as_deref()
     }
@@ -73,10 +82,14 @@ impl Sessions {
         match self.of(pid) {
             None => "no known session".to_string(),
             Some(_) if self.is_current(pid) => "this session".to_string(),
-            Some(id) => match self.name_of(pid) {
-                Some(name) => name.to_string(),
-                None => format!("session {}", id.get(..8).unwrap_or(id)),
-            },
+            Some(id) => self.name(id),
+        }
+    }
+
+    pub fn name(&self, id: &str) -> String {
+        match self.names.get(id) {
+            Some(name) => name.clone(),
+            None => format!("session {}", id.get(..8).unwrap_or(id)),
         }
     }
 }

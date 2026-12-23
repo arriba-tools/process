@@ -1,12 +1,13 @@
 # process-arriba
 
-A command line tool that shows which processes run and who started them, and pauses the jobs keeping
-a machine busy while a command runs. It is for people and coding agents who share a machine and must
-not end or stall each other's work.
+A command line tool that shows which processes run and who started them, ends only your own, and
+pauses the jobs keeping a machine busy while a command runs. It is for people and coding agents who
+share a machine and must not end or stall each other's work.
 
 ```
 process-arriba list --full 'train\.py'
 process-arriba list --mine --older-than 1h
+process-arriba kill --full 'train\.py'
 process-arriba pause -- ./bench
 process-arriba pause --under 4242 -- ./bench
 process-arriba status
@@ -56,10 +57,11 @@ An installed copy does not follow the binary. `process-arriba upgrade` exports t
 `~/.claude/skills` again, and after any other upgrade, export them again yourself.
 
 Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arriba` rather than
-`pgrep` or `kill -STOP`:
+`pgrep`, `pkill`, or `kill -STOP`:
 
 ```
 * Use `process-arriba list` rather than `ps` or `pgrep` to find processes, since it leaves out its own call and names the Claude session that started each. Run `process-arriba --skill` for a guide to the commands.
+* Use `process-arriba kill` rather than `pkill` or `killall` to end processes, since it ends only what this session started.
 * Use `process-arriba pause -- COMMAND` to pause a machine's busy jobs while a benchmark runs, and `process-arriba resume` to end a pause early. Never stop jobs with `kill -STOP`, since a job's shell may exit and take the job with it. Check `process-arriba status` before treating a stopped job as broken.
 ```
 
@@ -68,6 +70,7 @@ Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arr
 | Command | Does |
 |---------|------|
 | `list [PATTERN]` | Lists the processes that match, the busiest first, with the age, CPU use, and starter of each |
+| `kill [PATTERN]` | Ends the processes that match, if this session started them |
 | `pause [PATTERN] -- COMMAND...` | Pauses this user's busy jobs while the command runs, then resumes them |
 | `pause --dry-run` | Prints the jobs a pause would stop, and stops none |
 | `status` | Prints what is paused now, by whom, and for how long at most |
@@ -77,13 +80,16 @@ Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arr
 
 ### Choosing processes
 
-`list` and `pause` choose processes the same way. Each option narrows the choice further.
+`list`, `kill`, and `pause` choose processes the same way, so `list` shows what the others would act on.
+Each option but `--tree` narrows the choice further.
 
 | Option | Chooses |
 |--------|---------|
 | `PATTERN` | Processes whose name matches this regular expression |
 | `--full` | Matches patterns against whole command lines instead |
 | `--except <PATTERN>` | Leaves out processes that match |
+| `--pid <PID>` | The process with this ID. Can be given more than once |
+| `--tree` | Adds everything below each process chosen |
 | `--mine` | What this Claude session started |
 | `--under <PID>` | This process and everything below it |
 | `--depth <N>` | With `--under`, stops N levels down: 1 for its children, 2 for its grandchildren |
@@ -93,7 +99,8 @@ Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arr
 | `--above <PERCENT>` | Processes using more than this share of one CPU |
 
 Only this user's processes are chosen. A search never finds itself: process-arriba, the processes
-above it, and the shells whose command lines hold the call are left out.
+above it, and the shells whose command lines hold the call are left out. With `--full` so is a
+`wait-arriba` that waits for what the pattern names.
 
 ### Who started a process
 
@@ -103,6 +110,23 @@ A process without it counts as started by the nearest Claude above it.
 
 macOS hides the environment of its own programs. One of those that has lost its parent, such as a
 detached `/bin/sh`, is listed under no known session, unless a child of it shows which one.
+
+### Ending processes
+
+`kill` asks each process to end, waits `--grace` (10 seconds by default), and ends by force what is
+left. It then says what ended and what still runs. Windows cannot ask, so there it uses force at once.
+
+It ends only what this session started, and says who started the rest. These need `--any`:
+
+- processes of another session, or of no known session
+- a terminal multiplexer, or another Claude, that holds the work of another session
+
+`kill` needs a pattern, `--pid`, `--under`, `--children`, or `--orphans`. It ends none when more than
+`--limit` match, 5 by default, so a pattern that is too wide does no harm. `--dry-run` prints what
+would end.
+
+A session is not known over ssh, so nothing on the other machine counts as its own. List the
+processes there, then end them by ID, as in `ssh box process-arriba kill --any --pid 4242`.
 
 ### Pausing busy jobs
 
@@ -135,8 +159,9 @@ To pause jobs on another machine, run the command there, as in
 | Status | Meaning |
 |--------|---------|
 | 0 | Done |
-| 1 | process-arriba failed |
+| 1 | process-arriba failed, or `kill` could not end something |
 | 2 | Bad arguments |
+| 3 | `kill` ended nothing, since it is not this session's or more than `--limit` match |
 
 A pause ends with the status of the command after `--`, or with 127 or 126 when that command cannot
 be found or run.
