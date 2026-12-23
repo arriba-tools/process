@@ -373,3 +373,29 @@ fn a_tree_is_listed_down_to_a_depth() {
     assert_eq!(two.len(), 2, "{two:?}");
     assert_eq!(pids(&orphans), pids(&children));
 }
+
+#[test]
+fn status_says_what_is_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let status = || pausing(dir.path(), &["--json", "status"]).output().unwrap();
+    assert_eq!(json(&status())["pause"], serde_json::Value::Null);
+    let (token, done) = (job_token("status"), dir.path().join("done"));
+    let mut job = busy(&token).spawn().unwrap();
+    let mut pause = pausing(dir.path(), &["pause", "--full", &token, "--above=1%", "--"])
+        .args(until_file(&done, 200))
+        .spawn()
+        .unwrap();
+    let mut seen = serde_json::Value::Null;
+    until("paused", || {
+        seen = json(&status());
+        seen["paused"].as_array().is_some_and(|p| !p.is_empty())
+    });
+    std::fs::write(&done, "").unwrap();
+    pause.wait().unwrap();
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(seen["pause"]["pid"], pause.id(), "{seen}");
+    assert_eq!(seen["pause"]["runs"], true);
+    assert!(seen["pause"]["seconds_left"].as_u64().unwrap() > 7000);
+    assert_eq!(seen["paused"][0]["pid"], job.id());
+}

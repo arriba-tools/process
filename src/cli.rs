@@ -40,6 +40,8 @@ pub enum Command {
     Pause(PauseArgs),
     /// Resume the jobs a pause stopped, to end it early or after it was killed
     Resume(ResumeArgs),
+    /// Print which processes are paused now, by whom, and for how long at most
+    Status,
     /// Replace process-arriba with its latest release, then export the installed skills again
     Upgrade(UpgradeArgs),
 }

@@ -74,6 +74,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Pause(args) => pause::run(&args, cli.json),
         Command::List(args) => list::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
+        Command::Status => pause::status(cli.json).map(|()| ExitCode::SUCCESS),
         Command::Resume(args) => pause::resume(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Upgrade(args) => upgrade::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
     }
