@@ -22,6 +22,7 @@ use crate::choose::{Rules, Scope};
 use crate::cli::{PauseArgs, ResumeArgs};
 use crate::os::{self, PidWatch, Task};
 use crate::output;
+use crate::session::Sessions;
 use crate::tasks::{Id, Meter, SHELLS, descendants, goes_by, id, short_line};
 use crate::units::duration_text;
 
@@ -651,6 +652,63 @@ pub fn paused() -> HashSet<Id> {
         .flatten()
         .map(|entry| entry.id)
         .collect()
+}
+
+pub fn status(json: bool) -> Result<()> {
+    let ledger = read_ledger(&ledger_path()?)?;
+    let sessions = Sessions::read(&os::tasks()?);
+    let Some(Ledger {
+        owner,
+        until,
+        paused,
+    }) = ledger
+    else {
+        if json {
+            return output::print_json(&json!({ "pause": null, "paused": [] }));
+        }
+        println!("Nothing is paused");
+        return Ok(());
+    };
+    let left = Duration::from_secs(until.saturating_sub(unix_now()));
+    let runs = owner.runs();
+    if json {
+        let paused: Vec<_> = paused
+            .iter()
+            .map(|e| json!({ "pid": e.id.pid, "name": e.name, "command": os::cmdline(e.id.pid) }))
+            .collect();
+        return output::print_json(&json!({
+            "pause": {
+                "pid": owner.pid,
+                "runs": runs,
+                "session": runs.then(|| sessions.of(owner.pid)),
+                "session_name": runs.then(|| sessions.name_of(owner.pid)),
+                "command": runs.then(|| os::cmdline(owner.pid)),
+                "seconds_left": left.as_secs(),
+            },
+            "paused": paused,
+        }));
+    }
+    let count = counted(paused.len(), "process");
+    match runs {
+        true => println!(
+            "{count} paused by {}, for {} so far and {} more at most: {}",
+            sessions.describe(owner.pid),
+            duration_text(os::age(owner.started)),
+            duration_text(left),
+            short_line(owner.pid, "process-arriba"),
+        ),
+        false => {
+            println!("{count} left stopped by a pause that has died. Run process-arriba resume")
+        }
+    }
+    for entry in &paused {
+        println!(
+            "  {} {}",
+            entry.id.pid,
+            short_line(entry.id.pid, &entry.name)
+        );
+    }
+    Ok(())
 }
 
 /// Resume the jobs once the pause that owns the ledger dies or is long past its deadline.

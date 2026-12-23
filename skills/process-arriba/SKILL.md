@@ -56,6 +56,8 @@ process-arriba resume
 - A time limit on a paused job keeps counting, so keep the command short or split it.
 - To pause jobs on another machine, run it there, as in `ssh box process-arriba pause -- ./bench`.
 - The options that choose processes work here too, as in `pause --under 4242 --depth 1 -- ./bench`.
+- A job that stands still, in state `T`, may be paused. Run `process-arriba status` before you kill or
+  restart one. It says what is paused, by whom, and for how long at most.
 
 ## Upgrade
 

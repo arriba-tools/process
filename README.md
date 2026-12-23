@@ -9,6 +9,7 @@ process-arriba list --full 'train\.py'
 process-arriba list --mine --older-than 1h
 process-arriba pause -- ./bench
 process-arriba pause --under 4242 -- ./bench
+process-arriba status
 ```
 
 ## Install
@@ -59,7 +60,7 @@ Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arr
 
 ```
 * Use `process-arriba list` rather than `ps` or `pgrep` to find processes, since it leaves out its own call and names the Claude session that started each. Run `process-arriba --skill` for a guide to the commands.
-* Use `process-arriba pause -- COMMAND` to pause a machine's busy jobs while a benchmark runs, and `process-arriba resume` to end a pause early. Never stop jobs with `kill -STOP`, since a job's shell may exit and take the job with it.
+* Use `process-arriba pause -- COMMAND` to pause a machine's busy jobs while a benchmark runs, and `process-arriba resume` to end a pause early. Never stop jobs with `kill -STOP`, since a job's shell may exit and take the job with it. Check `process-arriba status` before treating a stopped job as broken.
 ```
 
 ## Usage
@@ -69,6 +70,7 @@ Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arr
 | `list [PATTERN]` | Lists the processes that match, the busiest first, with the age, CPU use, and starter of each |
 | `pause [PATTERN] -- COMMAND...` | Pauses this user's busy jobs while the command runs, then resumes them |
 | `pause --dry-run` | Prints the jobs a pause would stop, and stops none |
+| `status` | Prints what is paused now, by whom, and for how long at most |
 | `resume` | Resumes the jobs a pause stopped, to end it early or after it was killed |
 
 `--json` makes any of them print JSON.
@@ -121,7 +123,7 @@ paused: when that shell also runs `pause`, or sits in a tmux or screen window, w
 once.
 
 A paused job is not harmed, but clocks go on: a time limit on it, or a server it talks to, may run
-out. The jobs paused right now are listed in
+out. Run `process-arriba status` before treating a stopped job as broken. The list it reads is
 `~/.local/state/process-arriba/pause.json`, under `$XDG_STATE_HOME` instead of `~/.local/state` when
 that is set, or in `%LOCALAPPDATA%\process-arriba` on Windows.
 
