@@ -79,14 +79,19 @@ pub fn short_line(pid: u32, name: &str) -> String {
     shorten(&os::cmdline(pid).unwrap_or_else(|| name.to_string()))
 }
 
-/// A command line on one line, cut to 100 characters.
+/// A command line on one line, without the program's folder, and with its middle left out when it is
+/// longer than 100 characters. Its end often says which script or file it is about.
 pub fn shorten(line: &str) -> String {
-    let mut line: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some((cut, _)) = line.char_indices().nth(100) {
-        line.truncate(cut);
-        line.push('…');
+    const ENDS: usize = 50;
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let program = line.split(' ').next().unwrap_or_default();
+    let folder = program.rfind('/').map_or(0, |at| at + 1);
+    let chars: Vec<char> = line[folder..].chars().collect();
+    if chars.len() <= 2 * ENDS {
+        return chars.into_iter().collect();
     }
-    line
+    let (start, end) = (&chars[..ENDS], &chars[chars.len() - ENDS + 1..]);
+    start.iter().chain(&['…']).chain(end).collect()
 }
 
 /// Measures CPU use from the time processes have used at two readings.
@@ -243,5 +248,20 @@ pub mod tests {
         assert!(!callers(&list, 10, true, line).contains(&6));
         let without = callers(&list, 10, false, line);
         assert!(without.contains(&5) && without.contains(&6));
+    }
+
+    #[test]
+    fn a_long_command_line_keeps_both_ends() {
+        assert_eq!(
+            shorten("/usr/bin/python3  -u\n/x/a.py"),
+            "python3 -u /x/a.py"
+        );
+        let long = shorten(&format!("/bin/bash /{}/job.sh", "é".repeat(200)));
+        assert_eq!(long.chars().count(), 100);
+        assert!(
+            long.starts_with("bash /é") && long.ends_with("é/job.sh"),
+            "{long}"
+        );
+        assert_eq!(shorten(""), "");
     }
 }
