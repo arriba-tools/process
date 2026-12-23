@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationProcess, ProcessCommandLineInformation,
+    NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, FILETIME, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
@@ -19,17 +19,19 @@ use windows_sys::Win32::Security::{
     EqualSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
     GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
+    PROCESS_VM_READ, QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
 };
 
-use super::{ProcInfo, Task};
+use super::{ProcInfo, Task, parse};
 
 fn processes() -> Result<Vec<ProcInfo>> {
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -121,6 +123,65 @@ pub fn started(pid: u32) -> Option<u64> {
     let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
     let (started, _) = times(process.0)?;
     alive(pid).then_some(started)
+}
+
+/// The time since a process started, which Windows gives in units of 100 ns since 1601.
+pub fn age(started: u64) -> Duration {
+    let mut now = FILETIME::default();
+    unsafe { GetSystemTimeAsFileTime(&mut now) };
+    let now = u64::from(now.dwHighDateTime) << 32 | u64::from(now.dwLowDateTime);
+    Duration::from_nanos(now.saturating_sub(started).saturating_mul(100))
+}
+
+/// Read a value from another process, at an address in its memory.
+fn peek(process: HANDLE, at: usize) -> Option<usize> {
+    let mut value = 0usize;
+    let to = (&raw mut value).cast();
+    let size = size_of::<usize>();
+    let read =
+        unsafe { ReadProcessMemory(process, at as *const _, to, size, std::ptr::null_mut()) };
+    (read != 0).then_some(value)
+}
+
+/// The Claude session a process's environment names. Its process environment block (PEB) leads to it,
+/// through fields whose places are the same in every 64-bit Windows.
+pub fn session(pid: u32) -> Option<String> {
+    const PARAMETERS: usize = 0x20;
+    const ENVIRONMENT: usize = 0x80;
+    const ENVIRONMENT_SIZE: usize = 0x3f0;
+    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ).ok()?;
+    // The PEB's address is the second of these fields.
+    let mut basic = [0usize; 6];
+    let status = unsafe {
+        NtQueryInformationProcess(
+            process.0,
+            ProcessBasicInformation,
+            basic.as_mut_ptr().cast(),
+            size_of_val(&basic) as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    if status < 0 || basic[1] == 0 {
+        return None;
+    }
+    let parameters = peek(process.0, basic[1] + PARAMETERS)?;
+    let from = peek(process.0, parameters + ENVIRONMENT)?;
+    let size = peek(process.0, parameters + ENVIRONMENT_SIZE)?;
+    let mut text = vec![0u16; size.min(1 << 20) / 2];
+    let read = unsafe {
+        let to = text.as_mut_ptr().cast();
+        ReadProcessMemory(
+            process.0,
+            from as *const _,
+            to,
+            text.len() * 2,
+            std::ptr::null_mut(),
+        )
+    };
+    if read == 0 {
+        return None;
+    }
+    parse::session(String::from_utf16_lossy(&text).as_bytes())
 }
 
 /// Windows does not say which processes are suspended, so none is marked as stopped.

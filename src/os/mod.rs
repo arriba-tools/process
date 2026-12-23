@@ -4,13 +4,15 @@
 //!
 //! - `PidWatch`, which sleeps until a watched process exits
 //! - `tasks()`, every process with its owner, start, and CPU time, and `cmdline(pid)`
-//! - `started(pid)`, when a running process started
+//! - `started(pid)`, when a running process started, and `age(started)`, how long ago that was
+//! - `session(pid)`, the Claude session its environment names
 //! - `suspend(pid)` and `resume(pid)`, and `detach(command)`, which starts one that outlives this
 //! - `catch_signals()`, `caught_signal()`, `pass_on(signal, pid)`, and `exit_as(status)`
 
 use std::time::Duration;
 
-pub mod parse;
+mod parse;
+pub use parse::SESSION_VAR;
 
 #[cfg(unix)]
 mod unix;
@@ -33,7 +35,7 @@ mod windows;
 pub use windows::*;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-compile_error!("wait-arriba reads processes on Linux, macOS, and Windows only");
+compile_error!("process-arriba reads processes on Linux, macOS, and Windows only");
 
 /// One running process.
 struct ProcInfo {
@@ -42,7 +44,7 @@ struct ProcInfo {
     name: String,
 }
 
-/// One process, as a pause looks at it.
+/// One process, as the commands look at it.
 pub struct Task {
     pub pid: u32,
     pub ppid: u32,

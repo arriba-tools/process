@@ -9,7 +9,6 @@
 //! lock keeps them apart, so a process is never stopped once its ledger is gone.
 
 use anyhow::{Context, Result, bail};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -19,13 +18,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::choose::{Rules, Scope};
 use crate::cli::{PauseArgs, ResumeArgs};
 use crate::os::{self, PidWatch, Task};
 use crate::output;
+use crate::tasks::{Id, Meter, SHELLS, descendants, goes_by, id, short_line};
 use crate::units::duration_text;
 
 /// The time each search for busy jobs measures CPU use over before the command starts.
-const MEASURE: Duration = Duration::from_secs(1);
+pub const MEASURE: Duration = Duration::from_secs(1);
 
 /// The time between searches while the command runs, long enough not to disturb it.
 const SEARCH: Duration = Duration::from_secs(5);
@@ -39,10 +40,6 @@ const SETTLE: Duration = Duration::from_millis(100);
 
 /// How long past its deadline a pause has to resume its jobs before the watcher does.
 const GRACE: Duration = Duration::from_secs(30);
-
-const SHELLS: [&str; 10] = [
-    "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "tcsh", "csh",
-];
 
 /// Programs that resume the process of a window as soon as it stops.
 const RESUMERS: [&str; 2] = ["screen", "tmux"];
@@ -113,26 +110,6 @@ fn is_system(path: &str) -> bool {
         _ => &["/usr/lib/systemd/", "/opt/google/"],
     };
     folders.iter().any(|folder| path.starts_with(folder)) || path.contains("/applications/")
-}
-
-/// A process ID with its start time, which tells it from a later process given the same ID.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-struct Id {
-    pid: u32,
-    started: u64,
-}
-
-impl Id {
-    fn runs(self) -> bool {
-        os::started(self.pid) == Some(self.started)
-    }
-}
-
-fn id(task: &Task) -> Id {
-    Id {
-        pid: task.pid,
-        started: task.started,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -430,152 +407,49 @@ struct Job {
 
 impl Job {
     fn describe(&self) -> String {
-        let line = os::cmdline(self.id.pid).unwrap_or_else(|| self.name.clone());
-        let mut line: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some((cut, _)) = line.char_indices().nth(100) {
-            line.truncate(cut);
-            line.push('…');
-        }
+        let line = short_line(self.id.pid, &self.name);
         format!("{} at {:.0}% CPU: {line}", self.id.pid, self.share)
     }
 }
 
-/// Which busy processes count as jobs.
-struct Rules {
-    pattern: Option<Regex>,
-    except: Vec<Regex>,
-    full: bool,
-    above: f64,
+/// Whether a process that matches may be paused.
+fn is_job(task: &Task) -> bool {
+    task.mine
+        && !task.stopped
+        && !goes_by(task, SESSIONS)
+        && task.path.as_deref().is_some_and(|path| !is_system(path))
 }
 
-impl Rules {
-    fn new(args: &PauseArgs) -> Result<Rules> {
-        let regex =
-            |text: &String| Regex::new(text).with_context(|| format!("{text} is not a pattern"));
-        Ok(Rules {
-            pattern: args.pattern.as_ref().map(regex).transpose()?,
-            except: args.except.iter().map(regex).collect::<Result<_>>()?,
-            full: args.full,
-            above: args.above,
-        })
-    }
-
-    fn text(&self, task: &Task) -> String {
-        let line = self.full.then(|| os::cmdline(task.pid)).flatten();
-        line.unwrap_or_else(|| task.name.clone())
-    }
-
-    fn excepts(&self, task: &Task) -> bool {
-        !self.except.is_empty() && {
-            let text = self.text(task);
-            self.except.iter().any(|pattern| pattern.is_match(&text))
-        }
-    }
-
-    fn picks(&self, task: &Task) -> bool {
-        let pattern = self.pattern.as_ref();
-        task.mine
-            && !task.stopped
-            && !goes_by(task, SESSIONS)
-            && task.path.as_deref().is_some_and(|path| !is_system(path))
-            && pattern.is_none_or(|pattern| pattern.is_match(&self.text(task)))
-            && !self.excepts(task)
-    }
-}
-
-/// A program's name without the dash of a login shell, the extension Windows adds, or what follows a
-/// colon, as in `tmux: server`.
-fn plain_name(name: &str) -> String {
-    let name = name.trim_start_matches('-').to_lowercase();
-    let name = name.split(':').next().unwrap_or_default();
-    name.strip_suffix(".exe").unwrap_or(name).to_string()
-}
-
-/// What a process may go by: its name, its program's, which a script run by itself hides, and the
-/// folder of a program named for its version, as in `claude/versions/2.1.0`.
-fn names(task: &Task) -> impl Iterator<Item = String> {
-    let parts = task.path.as_deref().map(|path| path.rsplit(['/', '\\']));
-    let mut parts = parts.into_iter().flatten();
-    let program = parts.next();
-    let folder = parts.next().filter(|&folder| folder == "versions");
-    [Some(task.name.as_str()), program, folder.and(parts.next())]
-        .into_iter()
-        .flatten()
-        .map(plain_name)
-}
-
-fn goes_by(task: &Task, known: &[&str]) -> bool {
-    names(task).any(|name| known.contains(&name.as_str()))
-}
-
-/// Finds busy jobs from the CPU time processes use between two readings.
+/// Finds the busy jobs to pause.
 struct Finder {
     rules: Rules,
-    last: HashMap<Id, Duration>,
-    read: Instant,
+    scope: Scope,
+    meter: Meter,
     /// The processes the command started, kept since one whose parent exits loses its place.
     ours: HashSet<Id>,
 }
 
 impl Finder {
-    fn new(rules: Rules) -> Result<Finder> {
-        let mut finder = Finder {
-            rules,
-            last: HashMap::new(),
-            read: Instant::now(),
-            ours: HashSet::new(),
-        };
+    fn new(args: &PauseArgs) -> Result<Finder> {
         let list = os::tasks()?;
-        finder.shares(&list);
-        Ok(finder)
-    }
-
-    /// The share of one CPU each process used since the last reading.
-    fn shares(&mut self, list: &[Task]) -> HashMap<u32, f64> {
-        let now = Instant::now();
-        let passed = (now - self.read).as_secs_f64().max(0.001);
-        self.read = now;
-        let last = std::mem::take(&mut self.last);
-        list.iter()
-            .map(|task| {
-                self.last.insert(id(task), task.cpu);
-                let before = last.get(&id(task)).copied().unwrap_or_default();
-                let used = task.cpu.saturating_sub(before).as_secs_f64();
-                (task.pid, used / passed * 100.0)
-            })
-            .collect()
+        Ok(Finder {
+            rules: Rules::new(&args.choose, args.above)?,
+            scope: Scope::new(&args.choose, &list)?,
+            meter: Meter::new(&list),
+            ours: HashSet::new(),
+        })
     }
 
     fn find(&mut self) -> Result<Vec<Job>> {
         let list = os::tasks()?;
-        let shares = self.shares(&list);
-        self.ours.extend(descendants(&list, std::process::id()));
-        Ok(jobs(
-            &list,
-            &shares,
-            &self.ours,
-            std::process::id(),
-            &self.rules,
-        ))
+        let shares = self.meter.shares(&list);
+        let me = std::process::id();
+        self.ours.extend(descendants(&list, me));
+        let mut jobs = jobs(&list, &shares, &self.ours, me, &self.rules);
+        let within = self.scope.within(&list);
+        jobs.retain(|job| within.contains(&job.id));
+        Ok(jobs)
     }
-}
-
-/// `root` and every process below it.
-fn descendants(list: &[Task], root: u32) -> HashSet<Id> {
-    let mut children: HashMap<u32, Vec<&Task>> = HashMap::new();
-    for task in list {
-        children.entry(task.ppid).or_default().push(task);
-    }
-    let mut found: HashSet<Id> = HashSet::new();
-    let mut open: Vec<&Task> = list.iter().filter(|t| t.pid == root).collect();
-    while let Some(task) = open.pop() {
-        if found.insert(id(task)) {
-            let below = children.get(&task.pid).into_iter().flatten();
-            // A process older than its parent has the ID of a parent that is gone.
-            open.extend(below.filter(|child| child.started >= task.started));
-        }
-    }
-    found
 }
 
 /// The busy jobs, the busiest first, with the shells to stop before each.
@@ -598,7 +472,7 @@ fn jobs(
     let mut found: Vec<Job> = list
         .iter()
         .filter(|t| share(t) > rules.above && !ours.contains(&id(t)) && !above_me.contains(&t.pid))
-        .filter(|t| rules.picks(t))
+        .filter(|t| is_job(t) && rules.matches(t))
         .map(|task| Job {
             id: id(task),
             name: task.name.clone(),
@@ -643,7 +517,7 @@ fn stops(
 }
 
 pub fn run(args: &PauseArgs, json: bool) -> Result<ExitCode> {
-    let mut finder = Finder::new(Rules::new(args)?)?;
+    let mut finder = Finder::new(args)?;
     if args.dry_run {
         std::thread::sleep(MEASURE);
         return print_jobs(&finder.find()?, json).map(|()| ExitCode::SUCCESS);
@@ -768,6 +642,17 @@ pub fn resume(args: &ResumeArgs, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The processes a pause holds stopped now.
+pub fn paused() -> HashSet<Id> {
+    let ledger = ledger_path().and_then(|path| read_ledger(&path));
+    let entries = ledger.ok().flatten().map(|ledger| ledger.paused);
+    entries
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.id)
+        .collect()
+}
+
 /// Resume the jobs once the pause that owns the ledger dies or is long past its deadline.
 fn watch(path: &Path) -> Result<()> {
     let Some(first) = read_ledger(path)? else {
@@ -795,19 +680,8 @@ fn watch(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn task(pid: u32, ppid: u32, name: &str) -> Task {
-        Task {
-            pid,
-            ppid,
-            name: name.to_string(),
-            started: u64::from(pid),
-            cpu: Duration::ZERO,
-            mine: true,
-            stopped: false,
-            path: Some(format!("/home/me/bin/{name}")),
-        }
-    }
+    use crate::tasks::tests::task;
+    use regex::Regex;
 
     fn rules() -> Rules {
         Rules {
@@ -887,10 +761,10 @@ mod tests {
             r"C:\Users\me\claude\versions\2.1.346",
         ] {
             claude.path = Some(path.to_string());
-            assert!(!rules().picks(&claude), "{path}");
+            assert!(!is_job(&claude), "{path}");
         }
         claude.path = Some("/home/me/bench/versions/2.1.346".to_string());
-        assert!(rules().picks(&claude));
+        assert!(is_job(&claude));
     }
 
     #[test]

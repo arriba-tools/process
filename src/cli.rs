@@ -6,7 +6,7 @@ use crate::units;
 #[derive(Parser)]
 #[command(
     name = "process-arriba",
-    about = "Pause the jobs that keep a machine busy while a command runs, without losing any",
+    about = "List processes with who started each, and pause a machine's busy jobs while a command runs",
     version,
     after_help = EXIT_STATUS
 )]
@@ -34,6 +34,8 @@ A pause ends with the status of the command after --.";
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// List processes, with the Claude session that started each
+    List(ListArgs),
     /// Pause this user's busy jobs while a command runs, then resume them
     Pause(PauseArgs),
     /// Resume the jobs a pause stopped, to end it early or after it was killed
@@ -42,13 +44,17 @@ pub enum Command {
     Upgrade(UpgradeArgs),
 }
 
+const CHOOSING: &str = "Choosing processes";
+
+/// The options that choose processes, the same for every command. Each one narrows the choice.
 #[derive(Args)]
-pub struct PauseArgs {
-    /// Regular expression a job's name must match, or its command line with --full. Every busy job
-    /// unless given
+#[command(next_help_heading = CHOOSING)]
+pub struct ChooseArgs {
+    /// Regular expression a process's name must match, or its command line with --full
+    #[arg(help_heading = None)]
     pub pattern: Option<String>,
 
-    /// Leave jobs matching this running
+    /// Leave out processes matching this
     #[arg(long, value_name = "PATTERN")]
     pub except: Vec<String>,
 
@@ -56,8 +62,51 @@ pub struct PauseArgs {
     #[arg(long)]
     pub full: bool,
 
+    /// Only what this Claude session started
+    #[arg(long)]
+    pub mine: bool,
+
+    /// Only this process and everything below it
+    #[arg(long, value_name = "PID", conflicts_with = "children")]
+    pub under: Option<u32>,
+
+    /// Stop this many levels below --under: 1 for its children, 2 for its grandchildren
+    #[arg(long, value_name = "N", requires = "under")]
+    pub depth: Option<usize>,
+
+    /// Only the direct children of this process
+    #[arg(long, value_name = "PID")]
+    pub children: Option<u32>,
+
+    /// Only what a Claude session started and whose parent has ended since
+    #[arg(long)]
+    pub orphans: bool,
+
+    /// Only processes that started longer ago than this
+    #[arg(long, value_name = "DURATION", value_parser = units::duration)]
+    pub older_than: Option<Duration>,
+}
+
+#[derive(Args)]
+pub struct ListArgs {
+    /// Only processes using more than this share of one CPU
+    #[arg(long, value_name = "PERCENT", value_parser = units::percent, help_heading = CHOOSING)]
+    pub above: Option<f64>,
+
+    #[command(flatten)]
+    pub choose: ChooseArgs,
+}
+
+#[derive(Args)]
+pub struct PauseArgs {
     /// Pause only jobs using more than this share of one CPU
-    #[arg(long, value_name = "PERCENT", default_value = "20%", value_parser = units::percent)]
+    #[arg(
+        long,
+        value_name = "PERCENT",
+        default_value = "20%",
+        value_parser = units::percent,
+        help_heading = CHOOSING
+    )]
     pub above: f64,
 
     /// Resume the jobs after this long even if the command still runs
@@ -68,10 +117,14 @@ pub struct PauseArgs {
     #[arg(long)]
     pub dry_run: bool,
 
+    #[command(flatten)]
+    pub choose: ChooseArgs,
+
     /// The command to run while the jobs are paused, whose status becomes process-arriba's
     #[arg(
         last = true,
         value_name = "COMMAND",
+        help_heading = None,
         required_unless_present = "dry_run"
     )]
     pub command: Vec<String>,

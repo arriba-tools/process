@@ -1,8 +1,12 @@
+mod choose;
 mod cli;
+mod list;
 mod os;
 mod output;
 mod pause;
+mod session;
 mod skill;
+mod tasks;
 mod units;
 mod upgrade;
 
@@ -69,6 +73,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Pause(args) => pause::run(&args, cli.json),
+        Command::List(args) => list::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Resume(args) => pause::resume(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Upgrade(args) => upgrade::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
     }

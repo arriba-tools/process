@@ -2,7 +2,7 @@
 name = "process-arriba"
 version = "1.0.0"
 edition = "2024"
-description = "Pause the jobs that keep a machine busy while a command runs, without losing any"
+description = "List processes with who started each, and pause a machine's busy jobs while a command runs"
 license = "MIT"
 repository = "https://github.com/arriba-tools/process"
 
@@ -27,7 +27,9 @@ windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 
