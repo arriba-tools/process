@@ -45,6 +45,8 @@ pub enum Command {
     Resume(ResumeArgs),
     /// Print which processes are paused now, by whom, and for how long at most
     Status,
+    /// Read a Claude Code tool call, and turn down pkill, killall, and kill -STOP
+    Hook,
     /// Replace process-arriba with its latest release, then export the installed skills again
     Upgrade(UpgradeArgs),
 }
