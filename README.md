@@ -65,6 +65,21 @@ Add these lines to `~/.claude/CLAUDE.md` so Claude Code reaches for `process-arr
 * Use `process-arriba pause -- COMMAND` to pause a machine's busy jobs while a benchmark runs, and `process-arriba resume` to end a pause early. Never stop jobs with `kill -STOP`, since a job's shell may exit and take the job with it. Check `process-arriba status` before treating a stopped job as broken.
 ```
 
+A hook makes sure of it. `process-arriba hook` reads each command before Claude Code runs it, and
+turns down `pkill`, `killall`, `pgrep` with `kill`, and `kill -STOP`, over ssh and in shell strings
+too. It does not see inside a script that is saved to a file and run from there. Add it to
+`~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      { "matcher": "Bash", "hooks": [{ "type": "command", "command": "process-arriba hook" }] }
+    ]
+  }
+}
+```
+
 ## Usage
 
 | Command | Does |

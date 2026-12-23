@@ -1,5 +1,6 @@
 mod choose;
 mod cli;
+mod hook;
 mod kill;
 mod list;
 mod os;
@@ -82,6 +83,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )
             .exit(),
         Command::Kill(args) => kill::run(&args, cli.json),
+        Command::Hook => hook::run().map(|()| ExitCode::SUCCESS),
         Command::Status => pause::status(cli.json).map(|()| ExitCode::SUCCESS),
         Command::Resume(args) => pause::resume(&args, cli.json).map(|()| ExitCode::SUCCESS),
         Command::Upgrade(args) => upgrade::run(&args, cli.json).map(|()| ExitCode::SUCCESS),
