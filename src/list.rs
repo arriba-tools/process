@@ -3,39 +3,22 @@
 use anyhow::Result;
 use serde_json::json;
 
-use crate::choose::{Rules, Scope, is_orphan};
+use crate::choose::{Search, is_orphan};
 use crate::cli::ListArgs;
 use crate::os;
 use crate::output;
-use crate::pause::{self, MEASURE};
-use crate::session::Sessions;
-use crate::tasks::{Meter, callers, id, short_line};
+use crate::pause;
+use crate::tasks::{id, short_line};
 use crate::units::duration_text;
 
 pub fn run(args: &ListArgs, json: bool) -> Result<()> {
-    let list = os::tasks()?;
-    let rules = Rules::new(&args.choose, args.above.unwrap_or(f64::NEG_INFINITY))?;
-    let mut scope = Scope::new(&args.choose, &list)?;
-    let mut meter = Meter::new(&list);
-    std::thread::sleep(MEASURE);
-    let list = os::tasks()?;
-    let shares = meter.shares(&list);
-    let within = scope.within(&list);
-    let callers = callers(&list, std::process::id(), |t| {
-        rules.full.then(|| os::cmdline(t.pid)).flatten()
-    });
-    let sessions = Sessions::read(&list);
+    let mut search = Search::new(&args.choose, args.above, &os::tasks()?)?;
+    let found = search.look(true)?;
+    let sessions = &found.sessions;
     let paused = pause::paused();
-    let mut found: Vec<_> = list
-        .iter()
-        .filter(|t| t.mine && within.contains(&id(t)) && !callers.contains(&t.pid))
-        .map(|t| (t, shares.get(&t.pid).copied().unwrap_or(0.0)))
-        .filter(|(t, share)| *share > rules.above && rules.matches(t))
-        .collect();
-    found.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(b.started.cmp(&a.started)));
     if json {
-        let found: Vec<_> = found
-            .iter()
+        let processes: Vec<_> = found
+            .tasks()
             .map(|(task, share)| {
                 json!({
                     "pid": task.pid,
@@ -47,21 +30,17 @@ pub fn run(args: &ListArgs, json: bool) -> Result<()> {
                     "session": sessions.of(task.pid),
                     "session_name": sessions.name_of(task.pid),
                     "mine": sessions.is_current(task.pid),
-                    "orphan": sessions.of(task.pid).is_some() && is_orphan(task, &list),
+                    "orphan": sessions.of(task.pid).is_some() && is_orphan(task, &found.list),
                     "paused": paused.contains(&id(task)),
                     "stopped": task.stopped || paused.contains(&id(task)),
                 })
             })
             .collect();
-        return output::print_json(&json!({ "processes": found }));
-    }
-    if found.is_empty() {
-        println!("No process of this user matches");
-        return Ok(());
+        return output::print_json(&json!({ "processes": processes }));
     }
     let header = ["PID", "Parent", "Age", "CPU", "Started by", "Command"];
     let mut rows = vec![header.map(str::to_string).to_vec()];
-    for (task, share) in found {
+    for (task, share) in found.tasks() {
         rows.push(vec![
             task.pid.to_string(),
             task.ppid.to_string(),
@@ -75,6 +54,9 @@ pub fn run(args: &ListArgs, json: bool) -> Result<()> {
             short_line(task.pid, &task.name),
         ]);
     }
-    println!("{}", output::table(&rows));
+    match rows.len() {
+        1 => println!("No process of this user matches"),
+        _ => println!("{}", output::table(&rows)),
+    }
     Ok(())
 }

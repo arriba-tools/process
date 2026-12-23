@@ -2,7 +2,7 @@
 name = "process-arriba"
 version = "1.0.0"
 edition = "2024"
-description = "List processes with who started each, and pause a machine's busy jobs while a command runs"
+description = "List processes with who started each, end only your own, and pause a machine's busy jobs while a command runs"
 license = "MIT"
 repository = "https://github.com/arriba-tools/process"
 

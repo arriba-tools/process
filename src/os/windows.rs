@@ -28,7 +28,8 @@ use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
     GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SUSPEND_RESUME, PROCESS_SYNCHRONIZE,
-    PROCESS_VM_READ, QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
+    PROCESS_TERMINATE, PROCESS_VM_READ, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 
 use super::{ProcInfo, Task, parse};
@@ -231,6 +232,19 @@ pub fn suspend(pid: u32) -> io::Result<()> {
         status => Err(io::Error::other(format!(
             "NtSuspendProcess failed with {status:#x}"
         ))),
+    }
+}
+
+/// Windows cannot ask a process without a window to end, so this ends it at once.
+pub fn ask_to_end(pid: u32) -> io::Result<()> {
+    force_to_end(pid)
+}
+
+pub fn force_to_end(pid: u32) -> io::Result<()> {
+    let process = open(pid, PROCESS_TERMINATE)?;
+    match unsafe { TerminateProcess(process.0, 1) } {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
     }
 }
 

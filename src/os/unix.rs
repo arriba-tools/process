@@ -16,6 +16,16 @@ pub fn suspend(pid: u32) -> io::Result<()> {
     send(pid, libc::SIGSTOP)
 }
 
+/// Ask a process to end. One that is stopped is resumed, or it would not get to answer.
+pub fn ask_to_end(pid: u32) -> io::Result<()> {
+    send(pid, libc::SIGTERM)?;
+    resume(pid)
+}
+
+pub fn force_to_end(pid: u32) -> io::Result<()> {
+    send(pid, libc::SIGKILL)
+}
+
 /// Resume a process, where one that has just exited needs nothing.
 pub fn resume(pid: u32) -> io::Result<()> {
     match send(pid, libc::SIGCONT) {

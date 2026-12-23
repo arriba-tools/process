@@ -279,6 +279,12 @@ fn worker() {
     let Ok(words) = std::env::var("WORKER") else {
         return;
     };
+    if words.starts_with("deaf") {
+        #[cfg(unix)]
+        unsafe {
+            libc::signal(libc::SIGTERM, libc::SIG_IGN);
+        }
+    }
     let mut child = words
         .split_once(' ')
         .map(|(_, rest)| start_worker(rest, None));
@@ -402,4 +408,114 @@ fn status_says_what_is_paused() {
     assert_eq!(seen["pause"]["runs"], true);
     assert!(seen["pause"]["seconds_left"].as_u64().unwrap() > 7000);
     assert_eq!(seen["paused"][0]["pid"], job.id());
+}
+
+/// `kill` with these arguments, run in `session`.
+fn kill(session: &str, args: &[&str]) -> Output {
+    Command::new(BIN)
+        .args(["--json", "kill", "--full"])
+        .args(args)
+        .env("CLAUDE_CODE_SESSION_ID", session)
+        .output()
+        .unwrap()
+}
+
+/// Whether a worker still runs, after the time one just ended may take to go.
+fn survives(worker: &mut Child) -> bool {
+    std::thread::sleep(Duration::from_millis(200));
+    worker.try_wait().unwrap().is_none()
+}
+
+#[test]
+fn kill_ends_only_what_this_session_started() {
+    let token = &job_token("mixed");
+    let mut mine = start_worker(token, Some("44444444-mine"));
+    let mut other = start_worker(token, Some("55555555-other"));
+    let dry = kill("44444444-mine", &[token, "--dry-run"]);
+    let survived_dry = survives(&mut mine);
+    let first = kill("44444444-mine", &[token]);
+    let (mine_runs, other_runs) = (survives(&mut mine), survives(&mut other));
+    let second = kill("44444444-mine", &[token]);
+    let other_survived = survives(&mut other);
+    let any = kill("44444444-mine", &[token, "--any"]);
+    let ended_at_last = !survives(&mut other);
+    let none = kill("44444444-mine", &[token]);
+    for worker in [&mut mine, &mut other] {
+        let _ = worker.kill();
+        worker.wait().unwrap();
+    }
+    assert_eq!(code(&dry), 0, "{dry:?}");
+    assert!(survived_dry);
+    assert_eq!(code(&first), 0, "{first:?}");
+    assert_eq!(json(&first)["ended"][0]["pid"], mine.id());
+    assert_eq!(json(&first)["left"][0]["pid"], other.id());
+    assert!(!mine_runs && other_runs);
+    assert_eq!(code(&second), 3, "{second:?}");
+    assert!(other_survived);
+    assert_eq!(code(&any), 0, "{any:?}");
+    assert!(ended_at_last);
+    assert_eq!(code(&none), 0, "{none:?}");
+}
+
+#[test]
+fn kill_refuses_more_than_the_limit() {
+    let (token, session) = (&job_token("many"), "66666666-many");
+    let mut workers = [0, 1].map(|_| start_worker(token, Some(session)));
+    let refused = kill(session, &[token, "--limit=1"]);
+    let ran_on = workers.iter_mut().all(survives);
+    let unnamed = kill(session, &["--mine"]);
+    let done = kill(session, &[token, "--limit=2"]);
+    let ended = !workers.iter_mut().any(survives);
+    for worker in &mut workers {
+        let _ = worker.kill();
+        worker.wait().unwrap();
+    }
+    assert_eq!(code(&refused), 3, "{refused:?}");
+    assert_eq!(json(&refused)["matched"].as_array().unwrap().len(), 2);
+    assert!(ran_on);
+    assert_eq!(code(&unnamed), 2, "{unnamed:?}");
+    assert_eq!(code(&done), 0, "{done:?}");
+    assert!(ended);
+}
+
+#[test]
+fn kill_ends_a_tree_by_force_when_it_has_to() {
+    let session = &job_token("deaf");
+    let mut top = start_worker("deaf below", Some(session));
+    let pid = top.id().to_string();
+    let mut below = Vec::new();
+    until("a child", || {
+        below = pids(&listed(session, &["--children", &pid]));
+        below.len() == 1
+    });
+    let output = kill(session, &["--pid", &pid, "--tree", "--grace=1s"]);
+    let ended = !survives(&mut top);
+    let _ = top.kill();
+    top.wait().unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    assert!(ended);
+    let report = json(&output);
+    let killed = report["ended"].as_array().unwrap();
+    assert_eq!(killed.len(), 2, "{report}");
+    // The one below inherits what the top does with the signal.
+    assert!(killed.iter().all(|k| k["forced"] == cfg!(unix)), "{report}");
+    assert!(listed(session, &["--mine"]).is_empty());
+}
+
+#[test]
+fn kill_names_the_children_it_leaves_behind() {
+    let session = &job_token("left");
+    let mut top = start_worker("top below", Some(session));
+    let pid = top.id().to_string();
+    let mut below = Vec::new();
+    until("a child", || {
+        below = pids(&listed(session, &["--children", &pid]));
+        below.len() == 1
+    });
+    let first = kill(session, &["--pid", &pid]);
+    top.wait().unwrap();
+    let second = kill(session, &["--pid", &below[0].to_string()]);
+    assert_eq!(json(&first)["orphaned"][0]["pid"], below[0], "{first:?}");
+    assert_eq!(code(&second), 0, "{second:?}");
+    assert!(listed(session, &["--mine"]).is_empty());
 }

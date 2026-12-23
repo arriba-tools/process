@@ -75,9 +75,12 @@ pub fn descendants(list: &[Task], root: u32) -> HashSet<Id> {
     found
 }
 
-/// A process's command line on one line, cut to 100 characters.
 pub fn short_line(pid: u32, name: &str) -> String {
-    let line = os::cmdline(pid).unwrap_or_else(|| name.to_string());
+    shorten(&os::cmdline(pid).unwrap_or_else(|| name.to_string()))
+}
+
+/// A command line on one line, cut to 100 characters.
+pub fn shorten(line: &str) -> String {
     let mut line: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
     if let Some((cut, _)) = line.char_indices().nth(100) {
         line.truncate(cut);
@@ -119,10 +122,16 @@ impl Meter {
     }
 }
 
-/// A command line that calls process-arriba. The command after the name tells a call from a path such
-/// as /src/process-arriba/bench.py.
-const CALL: &str =
-    r#"process-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(list|pause|resume|status|upgrade)\b"#;
+/// The time CPU use is measured over.
+pub const MEASURE: Duration = Duration::from_secs(1);
+
+/// A command line that calls process-arriba or wait-arriba. The command after the name tells a call
+/// from a path such as /src/process-arriba/bench.py.
+const CALL: &str = concat!(
+    r#"(process-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?(list|kill|pause|resume|status|upgrade)"#,
+    r#"|wait-arriba(\.exe)?['"]?\s+(--json\s+)?['"]?"#,
+    r#"(log|file|pid|proc|unit|docker|http|cores|idle|cpu|mem|disk))\b"#
+);
 
 /// A process and those above it.
 fn lineage(list: &[Task], mut pid: u32) -> HashSet<u32> {
@@ -135,7 +144,13 @@ fn lineage(list: &[Task], mut pid: u32) -> HashSet<u32> {
 
 /// The processes that can match only because something calls process-arriba: `me` and those above it,
 /// every other process-arriba, and the shells whose command lines, read with `line`, hold the call.
-pub fn callers(list: &[Task], me: u32, line: impl Fn(&Task) -> Option<String>) -> HashSet<u32> {
+/// The same goes for wait-arriba unless `waits` count.
+pub fn callers(
+    list: &[Task],
+    me: u32,
+    waits: bool,
+    line: impl Fn(&Task) -> Option<String>,
+) -> HashSet<u32> {
     let call = Regex::new(CALL).expect("a valid pattern");
     let mut found = lineage(list, me);
     let shells: Vec<(&Task, String)> = list
@@ -143,7 +158,11 @@ pub fn callers(list: &[Task], me: u32, line: impl Fn(&Task) -> Option<String>) -
         .filter(|t| goes_by(t, &SHELLS))
         .filter_map(|t| Some((t, line(t).filter(|line| call.is_match(line))?)))
         .collect();
-    for other in list.iter().filter(|t| goes_by(t, &["process-arriba"])) {
+    let tools: &[&str] = match waits {
+        true => &["process-arriba"],
+        false => &["process-arriba", "wait-arriba"],
+    };
+    for other in list.iter().filter(|t| goes_by(t, tools)) {
         found.insert(other.pid);
         let above = lineage(list, other.pid);
         found.extend(shells.iter().map(|s| s.0.pid).filter(|p| above.contains(p)));
@@ -204,10 +223,25 @@ pub mod tests {
             task(9, 1, "zsh"),
             task(10, 3, "process-arriba"),
         ];
-        let mut found: Vec<u32> = callers(&list, 10, |t| lines.get(&t.pid).map(|l| l.to_string()))
-            .into_iter()
-            .collect();
+        let mut found: Vec<u32> = callers(&list, 10, true, |t| {
+            lines.get(&t.pid).map(|l| l.to_string())
+        })
+        .into_iter()
+        .collect();
         found.sort();
         assert_eq!(found, [1, 2, 3, 4, 6, 7, 10]);
+    }
+
+    #[test]
+    fn a_wait_for_a_process_does_not_match_as_that_process() {
+        let list = [
+            task(5, 1, "zsh"),
+            task(6, 5, "wait-arriba"),
+            task(10, 1, "process-arriba"),
+        ];
+        let line = |_: &Task| Some("zsh -c 'wait-arriba proc --full train'".to_string());
+        assert!(!callers(&list, 10, true, line).contains(&6));
+        let without = callers(&list, 10, false, line);
+        assert!(without.contains(&5) && without.contains(&6));
     }
 }
