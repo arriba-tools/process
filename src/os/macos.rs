@@ -1,6 +1,7 @@
 //! Processes on macOS, from libproc and sysctl.
 
 use anyhow::{Result, bail};
+use std::collections::HashSet;
 use std::mem::{size_of, zeroed};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -107,9 +108,29 @@ pub fn session(pid: u32) -> Option<String> {
     parse::session(parse::procargs2_environ(&procargs2(pid)?)?)
 }
 
+/// The process groups that macOS would hang up if an orphan in them ended while a member is stopped.
+///
+/// A group that launchd started counts launchd as its one link to a parent. Each orphan that ends
+/// takes a link away, though none was added when launchd became its parent. Once no link is left, every
+/// member gets a SIGHUP if any is stopped. That happens once, so a group at zero or below is safe.
+fn bound_groups(infos: &[libc::proc_bsdinfo], with_launchd: impl Fn(u32) -> bool) -> HashSet<u32> {
+    infos
+        .iter()
+        .filter(|info| info.pbi_ppid == 1 && info.pbi_pjobc as i32 > 0)
+        .filter(|info| with_launchd(info.pbi_pid))
+        .map(|info| info.pbi_pgid)
+        .collect()
+}
+
+/// Whether a process is in the session of launchd, where terminals and ssh start their own.
+fn with_launchd(pid: u32) -> bool {
+    unsafe { libc::getsid(pid as libc::pid_t) == 1 }
+}
+
 pub fn tasks() -> Result<Vec<Task>> {
     let me = unsafe { libc::geteuid() };
     let mut out = Vec::new();
+    let mut infos = Vec::new();
     for ProcInfo { pid, ppid, name } in processes()? {
         let Some(info) = bsd_info(pid) else { continue };
         let mine = info.pbi_uid == me;
@@ -121,8 +142,14 @@ pub fn tasks() -> Result<Vec<Task>> {
             cpu: mine.then(|| cpu_time(pid)).flatten().unwrap_or_default(),
             mine,
             stopped: info.pbi_status == SSTOP,
+            bound: false,
             path: mine.then(|| program(pid)).flatten(),
         });
+        infos.push(info);
+    }
+    let bound = bound_groups(&infos, with_launchd);
+    for (task, info) in out.iter_mut().zip(&infos) {
+        task.bound = bound.contains(&info.pbi_pgid);
     }
     Ok(out)
 }
@@ -275,5 +302,36 @@ impl PidWatch {
 impl Drop for PidWatch {
     fn drop(&mut self) {
         unsafe { libc::close(self.kq) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(pid: u32, ppid: u32, group: u32, links: i32) -> libc::proc_bsdinfo {
+        let mut info: libc::proc_bsdinfo = unsafe { zeroed() };
+        info.pbi_pid = pid;
+        info.pbi_ppid = ppid;
+        info.pbi_pgid = group;
+        info.pbi_pjobc = links as u32;
+        info
+    }
+
+    #[test]
+    fn only_groups_that_launchd_still_holds_are_bound() {
+        let infos = [
+            info(10, 1, 10, 1),
+            info(11, 10, 10, 1),
+            // Orphans have ended in these two.
+            info(20, 1, 20, 0),
+            info(30, 1, 30, -2),
+            // A job with a group of its own.
+            info(40, 11, 40, 1),
+            // An orphan of a terminal.
+            info(50, 1, 49, 1),
+        ];
+        let bound = bound_groups(&infos, |pid| pid != 50);
+        assert_eq!(bound, HashSet::from([10]));
     }
 }

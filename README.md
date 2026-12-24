@@ -142,6 +142,7 @@ Resumed 2 processes after 41s
 | What the command itself starts | It is what you measure |
 | A job under `timeout` | Its time limit would go on counting and end it |
 | A job less than 10 minutes old, unless you choose it or use `--new-jobs` | A coding agent may be waiting for it with a time limit |
+| A job in the same process group as the Mac app that started it | macOS could end the app while the job is paused |
 | A job whose shell runs in tmux or screen, or runs the `pause` | Its shell cannot stay paused, so the job could be lost |
 
 A job's shell is paused first and resumed last, even when the options leave it out. A shell that sees

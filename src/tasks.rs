@@ -200,6 +200,7 @@ pub mod tests {
             cpu: Duration::ZERO,
             mine: true,
             stopped: false,
+            bound: false,
             path: Some(format!("/home/me/bin/{name}")),
         }
     }

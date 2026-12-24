@@ -94,6 +94,7 @@ pub fn tasks() -> Result<Vec<Task>> {
             cpu: Duration::from_secs_f64(ticks as f64 / per_second),
             mine: meta.uid() == me,
             stopped: matches!(state, 'T' | 't'),
+            bound: false,
             path: path.map(|p| p.to_string_lossy().into_owned()),
         });
     }
