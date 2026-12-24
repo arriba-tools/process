@@ -69,8 +69,8 @@ process-arriba resume
 
 - `pause` stops this user's processes above `--above`, 20% of one CPU unless set, runs the command,
   and resumes them. It keeps looking for new ones while the command runs. System programs, installed
-  apps, terminals, ssh sessions, and coding agents are never paused. On Windows only Microsoft's own
-  apps are known as such, so name others that must keep running with `--except`.
+  apps, media players, terminals, ssh sessions, and coding agents are never paused. On Windows only
+  Microsoft's own apps are known as such, so name others that must keep running with `--except`.
 - `--dry-run` lists what it would stop. Show the user that list when you ask.
 - A job in a tmux or screen window, or started by the shell that runs `pause`, cannot be paused
   safely. It is named and goes on running, so check for that before trusting a benchmark.

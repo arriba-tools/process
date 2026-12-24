@@ -135,6 +135,7 @@ Resumed 2 processes after 41s
 |--------------|-----|
 | Other users' processes, system programs, installed apps | Not jobs |
 | Terminals, ssh, tmux, coding agents | They hold sessions |
+| Media players | You would hear it |
 | What the command itself starts | It is what you measure |
 | A job whose shell runs in tmux or screen, or runs the `pause` | Its shell cannot stay paused, so the job could be lost |
 
