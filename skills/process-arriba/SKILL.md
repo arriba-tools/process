@@ -68,9 +68,15 @@ process-arriba resume
 ```
 
 - `pause` stops this user's processes above `--above`, 20% of one CPU unless set, runs the command,
-  and resumes them. It keeps looking for new ones while the command runs. System programs, installed
-  apps, media players, terminals, ssh sessions, and coding agents are never paused. On Windows only
-  Microsoft's own apps are known as such, so name others that must keep running with `--except`.
+  and resumes them. System programs, installed apps, media players, terminals, ssh sessions, and
+  coding agents are never paused. On Windows only Microsoft's own apps are known as such, so name
+  others that must keep running with `--except`.
+- Jobs less than 10 minutes old go on running, since another agent may be waiting for them with a time
+  limit. So do jobs under `timeout`, and jobs that turn busy while the command runs. Each is named, so
+  check for them before trusting a benchmark. A pattern, `--pid`, `--under`, or `--older-than` chooses
+  young jobs too.
+- `--new-jobs` pauses young jobs and later ones as well. Use it only when no other agent works on the
+  machine.
 - `--dry-run` lists what it would stop. Show the user that list when you ask.
 - A job in a tmux or screen window, or started by the shell that runs `pause`, cannot be paused
   safely. It is named and goes on running, so check for that before trusting a benchmark.
