@@ -76,7 +76,17 @@ fn busy(token: &str) -> Command {
         false => command.args(["-c", "ulimit -t 60; while :; do :; done", token]),
     };
     command.stdout(Stdio::null()).stderr(Stdio::null());
+    apart(&mut command);
     command
+}
+
+/// Give a command that will be stopped a process group of its own. macOS can hang up a group with a
+/// stopped process in it, and these tests may share theirs with whatever runs them.
+fn apart(command: &mut Command) {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    #[cfg(not(unix))]
+    let _ = command;
 }
 
 /// process-arriba with its list of paused jobs kept in `dir`.
@@ -349,7 +359,9 @@ fn a_shell_with_job_control_outlives_a_pause_of_its_job() {
         .args(["-c", write, &path(&script), &text])
         .status();
     assert!(written.unwrap().success());
-    let mut shell = Command::new(&script).spawn().unwrap();
+    let mut command = Command::new(&script);
+    apart(&mut command);
+    let mut shell = command.spawn().unwrap();
     until("busy", || running(dir.path(), token) == 1);
     let output = pausing(dir.path(), &["pause", "--full", token, "--above=1%", "--"])
         .args(until_file(&dir.path().join("never"), 10))
