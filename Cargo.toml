@@ -1,6 +1,6 @@
 [package]
 name = "process-arriba"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "List processes with who started each, end only your own, and pause a machine's busy jobs while a command runs"
 license = "MIT"
