@@ -592,6 +592,8 @@ fn jobs(
                 Some("its timeout would go on counting")
             } else if stops.is_empty() {
                 Some("its shell cannot be paused")
+            } else if stops.iter().any(|entry| by_pid[&entry.id.pid].bound) {
+                Some("macOS could end the app that started it")
             } else if !young.is_zero() && os::age(root.started) < young {
                 Some("it started less than 10 minutes ago")
             } else {
@@ -1011,6 +1013,21 @@ mod tests {
         ];
         assert_eq!(spared(&list), Some("its timeout would go on counting"));
         assert_eq!(spared(&[task(5, 1, "node")]), None);
+    }
+
+    #[test]
+    fn a_job_that_could_take_its_app_with_it_goes_on() {
+        let bound = |task: Task| Task {
+            bound: true,
+            ..task
+        };
+        let why = Some("macOS could end the app that started it");
+        let job = [bound(task(3, 1, "app")), bound(task(5, 3, "cc"))];
+        assert_eq!(spared(&job), why);
+        let apart = [bound(task(3, 1, "app")), task(5, 3, "cc")];
+        assert_eq!(spared(&apart), None);
+        let shell_only = [bound(shell(task(4, 1, "zsh -c make"))), task(5, 4, "cc")];
+        assert_eq!(spared(&shell_only), if cfg!(unix) { why } else { None });
     }
 
     #[test]

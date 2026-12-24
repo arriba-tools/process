@@ -57,6 +57,8 @@ pub struct Task {
     /// Whether it runs as this user.
     pub mine: bool,
     pub stopped: bool,
+    /// Whether macOS could end its whole process group, app and all, while it is stopped.
+    pub bound: bool,
     /// The program's path, when readable.
     pub path: Option<String>,
 }

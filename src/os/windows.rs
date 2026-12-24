@@ -209,6 +209,7 @@ pub fn tasks() -> Result<Vec<Task>> {
             cpu: Duration::from_nanos(used * 100),
             mine: user(process.0).is_some_and(|user| same_user(&user, &me)),
             stopped: false,
+            bound: false,
             path: program(process.0),
         });
     }

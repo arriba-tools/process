@@ -78,8 +78,9 @@ process-arriba resume
 - `--new-jobs` pauses young jobs and later ones as well. Use it only when no other agent works on the
   machine.
 - `--dry-run` lists what it would stop. Show the user that list when you ask.
-- A job in a tmux or screen window, or started by the shell that runs `pause`, cannot be paused
-  safely. It is named and goes on running, so check for that before trusting a benchmark.
+- A job in a tmux or screen window, started by the shell that runs `pause`, or in the process group of
+  a Mac app cannot be paused safely. It is named and goes on running, so check for that before trusting
+  a benchmark.
 - Never stop jobs with `kill -STOP` instead. A shell with job control then exits with status 147 or
   145 and the job dies. `pause` stops the shell first and resumes it last.
 - The jobs are resumed even when the pause is killed, or after `--at-most`, 2 hours unless set. Run
