@@ -239,6 +239,33 @@ fn no_job_is_paused_past_at_most() {
     assert!(!said.contains("  Paused"), "{said}");
 }
 
+#[test]
+fn a_job_that_ends_while_paused_is_reported_before_the_command_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token("ended-job");
+    let mut job = busy(token).spawn().unwrap();
+    until("busy", || running(dir.path(), token) == 1);
+    let (done, said) = (dir.path().join("done"), dir.path().join("said"));
+    let mut pause = pausing(dir.path(), &["pause", "--full", token, "--above=1%", "--"])
+        .args(until_file(&done, 600))
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    until("paused", || running(dir.path(), token) == 0);
+    job.kill().unwrap();
+    job.wait().unwrap();
+    let ended = format!("{} ", job.id());
+    until("reported", || {
+        let said = std::fs::read_to_string(&said).unwrap();
+        said.lines()
+            .any(|line| line.trim().starts_with(&ended) && line.ends_with("ended while paused"))
+    });
+    let early = pause.try_wait().unwrap();
+    std::fs::write(&done, "").unwrap();
+    assert_eq!((early, pause.wait().unwrap().code()), (None, Some(0)));
+}
+
 /// Such a shell exits with 147 or 145 once its child is stopped, and takes the job with it. One
 /// that runs a script by itself goes by the script's name.
 #[cfg(unix)]
