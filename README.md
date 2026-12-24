@@ -117,6 +117,7 @@ process-arriba pause [PATTERN] [OPTIONS] -- COMMAND...
 |--------|------|
 | `--above <PERCENT>` | Pauses jobs using more than this share of one CPU, 20% by default |
 | `--at-most <DURATION>` | Resumes them after this long even if the command still runs, 2 h by default |
+| `--new-jobs` | Also pauses young jobs, and those that turn busy while the command runs |
 | `--dry-run` | Prints the jobs it would pause, and pauses none |
 
 ```
@@ -127,7 +128,8 @@ Pausing jobs above 20% CPU while ./bench runs
 Resumed 2 processes after 41s
 ```
 
-- Jobs that turn busy while the command runs are paused too.
+- Pauses the jobs that are busy at the start, and what they start later. Other jobs that turn busy
+  while the command runs go on, and are listed at the end.
 - Says so within seconds when a job ends while it is paused.
 - Jobs are resumed when the command ends, after `--at-most`, or if process-arriba is killed.
 - Time limits and network connections of a paused job keep running out.
@@ -138,6 +140,8 @@ Resumed 2 processes after 41s
 | Terminals, ssh, tmux, coding agents | They hold sessions |
 | Media players | You would hear it |
 | What the command itself starts | It is what you measure |
+| A job under `timeout` | Its time limit would go on counting and end it |
+| A job less than 10 minutes old, unless you choose it or use `--new-jobs` | A coding agent may be waiting for it with a time limit |
 | A job whose shell runs in tmux or screen, or runs the `pause` | Its shell cannot stay paused, so the job could be lost |
 
 A job's shell is paused first and resumed last, even when the options leave it out. A shell that sees

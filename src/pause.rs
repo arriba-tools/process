@@ -39,6 +39,16 @@ const SETTLE: Duration = Duration::from_millis(100);
 /// How long past its deadline a pause has to resume its jobs before the watcher does.
 const GRACE: Duration = Duration::from_secs(30);
 
+/// How old a job has to be before it is paused without being named. A command that a coding agent
+/// waits for ends before this, since the agent's time limit goes on counting while it is paused.
+const YOUNG: Duration = Duration::from_secs(10 * 60);
+
+/// Programs that end the command they run after a while, paused or not.
+const TIMEOUTS: [&str; 2] = ["gtimeout", "timeout"];
+
+/// The most jobs listed as busy while the command ran.
+const LISTED: usize = 10;
+
 /// Programs that resume the process of a window as soon as it stops.
 const RESUMERS: [&str; 2] = ["screen", "tmux"];
 
@@ -262,6 +272,10 @@ struct Held {
     ledger: Ledger,
     /// The busy jobs that go on running.
     left: HashSet<Id>,
+    /// The first process of each job paused so far.
+    roots: HashSet<Id>,
+    /// Jobs that turned busy later and were left running, with the most CPU each used.
+    later: HashMap<Id, (f64, String)>,
     /// The paused processes that have been reported as ended.
     ended: HashSet<Id>,
     began: Instant,
@@ -294,6 +308,8 @@ impl Held {
             path,
             ledger,
             left: HashSet::new(),
+            roots: HashSet::new(),
+            later: HashMap::new(),
             ended: HashSet::new(),
             began: Instant::now(),
             released: false,
@@ -331,8 +347,8 @@ impl Held {
             // Windows does not say which processes are suspended, so there it may still be stopped.
             if held && cfg!(unix) {
                 self.leave(job, "something resumed it");
-            } else if job.stops.is_empty() {
-                self.leave(job, "its shell cannot be paused");
+            } else if let Some(why) = job.spared {
+                self.leave(job, why);
             }
             !held && !self.left.contains(&job.id)
         });
@@ -387,13 +403,31 @@ impl Held {
             return Ok(Err(e));
         }
         match depth + 1 == job.stops.len() {
-            true => eprintln!("  Paused {}", job.describe()),
+            true => {
+                self.roots.insert(job.root);
+                eprintln!("  Paused {}", job.describe());
+            }
             false => eprintln!(
                 "  Paused {} {}, the shell that started {}",
                 entry.id.pid, entry.name, job.id.pid
             ),
         }
         Ok(Ok(()))
+    }
+
+    /// Pause what a job paused before has started since, and every job with `new_jobs`. Keep the
+    /// others for the report at the end.
+    fn follow(&mut self, jobs: Vec<Job>, new_jobs: bool) -> Result<()> {
+        let (known, later): (Vec<Job>, Vec<Job>) = jobs
+            .into_iter()
+            .partition(|job| job.spared.is_none() && (new_jobs || self.roots.contains(&job.root)));
+        for job in later.iter().filter(|job| !self.left.contains(&job.id)) {
+            let most = self.later.entry(job.id).or_default();
+            if job.share > most.0 {
+                *most = (job.share, job.describe());
+            }
+        }
+        self.stop(known).map(|_| ())
     }
 
     /// Say which paused processes have ended since the last call.
@@ -406,6 +440,21 @@ impl Held {
         }
     }
 
+    fn report_later(&self) {
+        let mut later: Vec<&(f64, String)> = self.later.values().collect();
+        if later.is_empty() {
+            return;
+        }
+        later.sort_by(|a, b| b.0.total_cmp(&a.0));
+        eprintln!("Turned busy later and left running:");
+        for (_, line) in later.iter().take(LISTED) {
+            eprintln!("  {line}");
+        }
+        if later.len() > LISTED {
+            eprintln!("  and {} more", later.len() - LISTED);
+        }
+    }
+
     /// Whether `resume` ended this pause early.
     fn taken(&self) -> bool {
         !matches!(read_ledger(&self.path), Ok(Some(now)) if now.owner == self.ledger.owner)
@@ -415,7 +464,9 @@ impl Held {
         if !std::mem::replace(&mut self.released, true) {
             let after = format!(" after {}", duration_text(self.began.elapsed()));
             let _lock = lock(&self.path)?;
-            settle(&self.path, &self.ledger)?.report(&after);
+            let resumed = settle(&self.path, &self.ledger);
+            self.report_later();
+            resumed?.report(&after);
         }
         Ok(())
     }
@@ -436,8 +487,12 @@ struct Job {
     name: String,
     /// The share of one CPU it used, so a job on four CPUs is at 400%.
     share: f64,
-    /// The shells above it, outermost first, then the job. Empty when it has to go on running.
+    /// The process it began with, which may have started this one long after.
+    root: Id,
+    /// The shells above it, outermost first, then the job. Empty when they cannot be paused.
     stops: Vec<Entry>,
+    /// Why it has to go on running.
+    spared: Option<&'static str>,
 }
 
 impl Job {
@@ -462,6 +517,8 @@ struct Finder {
     /// The rules without the pattern, since what the pattern chose may include what is below it.
     rules: Rules,
     meter: Meter,
+    /// The age up to which jobs are left running.
+    young: Duration,
     /// The processes the command started, kept since one whose parent exits loses its place.
     ours: HashSet<Id>,
 }
@@ -470,7 +527,10 @@ impl Finder {
     fn new(args: &PauseArgs) -> Result<Finder> {
         let list = os::tasks()?;
         let search = Search::new(&args.choose, Some(args.above), &list)?;
+        let choose = &args.choose;
+        let any_age = args.new_jobs || choose.names_some() || choose.older_than.is_some();
         Ok(Finder {
+            young: if any_age { Duration::ZERO } else { YOUNG },
             rules: Rules {
                 pattern: None,
                 ..search.rules.clone()
@@ -486,7 +546,16 @@ impl Finder {
         let shares = self.meter.shares(&list);
         let me = std::process::id();
         self.ours.extend(descendants(&list, me));
-        let mut jobs = jobs(&list, &shares, &self.ours, me, &self.rules);
+        let line = |task: &Task| os::cmdline(task.pid);
+        let mut jobs = jobs(
+            &list,
+            &shares,
+            &self.ours,
+            me,
+            &self.rules,
+            self.young,
+            line,
+        );
         let chosen = self.search.find(&list, &self.search.sessions(&list));
         jobs.retain(|job| chosen.contains(&job.id));
         Ok(jobs)
@@ -500,6 +569,8 @@ fn jobs(
     ours: &HashSet<Id>,
     me: u32,
     rules: &Rules,
+    young: Duration,
+    line: impl Fn(&Task) -> Option<String>,
 ) -> Vec<Job> {
     let by_pid: HashMap<u32, &Task> = list.iter().map(|t| (t.pid, t)).collect();
     let mut above_me = HashSet::new();
@@ -514,15 +585,68 @@ fn jobs(
         .iter()
         .filter(|t| share(t) > rules.above && !ours.contains(&id(t)) && !above_me.contains(&t.pid))
         .filter(|t| is_job(t) && rules.matches(t))
-        .map(|task| Job {
-            id: id(task),
-            name: task.name.clone(),
-            share: share(task),
-            stops: stops(task, &by_pid, &above_me, rules),
+        .map(|task| {
+            let root = root(task, &by_pid, &line);
+            let stops = stops(task, &by_pid, &above_me, rules);
+            let spared = if lineage(task, &by_pid).any(|t| goes_by(t, &TIMEOUTS)) {
+                Some("its timeout would go on counting")
+            } else if stops.is_empty() {
+                Some("its shell cannot be paused")
+            } else if !young.is_zero() && os::age(root.started) < young {
+                Some("it started less than 10 minutes ago")
+            } else {
+                None
+            };
+            Job {
+                id: id(task),
+                name: task.name.clone(),
+                share: share(task),
+                root: id(root),
+                stops,
+                spared,
+            }
         })
         .collect();
     found.sort_by(|a, b| b.share.total_cmp(&a.share));
     found
+}
+
+/// A process, the one that started it, and so on. One older than its child has the ID of a parent that
+/// is gone.
+fn lineage<'a>(task: &'a Task, by_pid: &HashMap<u32, &'a Task>) -> impl Iterator<Item = &'a Task> {
+    std::iter::successors(Some(task), |task| {
+        let parent = by_pid.get(&task.ppid).copied();
+        parent.filter(|parent| parent.pid != task.pid && parent.started <= task.started)
+    })
+}
+
+/// The process a job began with: the last one below the session, the system, or the prompt that
+/// started it.
+fn root<'a>(
+    job: &'a Task,
+    by_pid: &HashMap<u32, &'a Task>,
+    line: impl Fn(&Task) -> Option<String>,
+) -> &'a Task {
+    let starts_jobs = |task: &Task| {
+        !task.mine
+            || task.pid == 1
+            || goes_by(task, SESSIONS)
+            || task.path.as_deref().is_none_or(is_system)
+            || goes_by(task, &SHELLS) && line(task).is_some_and(|line| is_prompt(&line))
+    };
+    let above = lineage(job, by_pid).skip(1);
+    above
+        .take_while(|task| !starts_jobs(task))
+        .last()
+        .unwrap_or(job)
+}
+
+/// Whether a shell's command line gives neither a script nor a command, so that it reads them from a
+/// terminal or a pipe.
+fn is_prompt(line: &str) -> bool {
+    line.split_whitespace()
+        .skip(1)
+        .all(|word| word.starts_with('-'))
 }
 
 /// What to stop for a job: the shells above it, outermost first, then the job. Nothing when one of
@@ -614,7 +738,8 @@ pub fn run(args: &PauseArgs, json: bool) -> Result<ExitCode> {
         } else if held.began.elapsed() >= args.at_most {
             Some("--at-most passed".to_string())
         } else if child.try_wait()?.is_none() {
-            let searched = finder.find().and_then(|jobs| held.stop(jobs));
+            let searched = finder.find();
+            let searched = searched.and_then(|jobs| held.follow(jobs, args.new_jobs));
             searched.err().map(|e| format!("The pause failed: {e:#}"))
         } else {
             None
@@ -642,6 +767,7 @@ fn print_jobs(jobs: &[Job], json: bool) -> Result<()> {
                     "cpu_percent": job.share,
                     "command": os::cmdline(job.id.pid),
                     "stops": job.stops.iter().map(|e| e.id.pid).collect::<Vec<_>>(),
+                    "left_running": job.spared,
                 })
             })
             .collect();
@@ -651,10 +777,10 @@ fn print_jobs(jobs: &[Job], json: bool) -> Result<()> {
         println!("No job to pause");
     }
     for job in jobs {
-        let shells = match job.stops.split_last() {
-            None => ", left running since its shell cannot be paused".to_string(),
-            Some((_, [])) => String::new(),
-            Some((_, shells)) => {
+        let shells = match (job.spared, job.stops.split_last()) {
+            (Some(why), _) => format!(", left running since {why}"),
+            (None, None | Some((_, []))) => String::new(),
+            (None, Some((_, shells))) => {
                 let pids: Vec<String> = shells.iter().map(|e| e.id.pid.to_string()).collect();
                 format!(", after its shell {}", pids.join(" and "))
             }
@@ -795,7 +921,8 @@ mod tests {
     /// stop for each.
     fn found(list: &[Task], busy: &[u32], rules: &Rules) -> Vec<Vec<u32>> {
         let shares = busy.iter().map(|&pid| (pid, 100.0)).collect();
-        jobs(list, &shares, &descendants(list, 10), 10, rules)
+        let ours = descendants(list, 10);
+        jobs(list, &shares, &ours, 10, rules, Duration::ZERO, |_| None)
             .iter()
             .map(|job| job.stops.iter().map(|e| e.id.pid).collect())
             .collect()
@@ -841,6 +968,69 @@ mod tests {
             ];
             let none = Vec::<u32>::new();
             assert_eq!(found(&list, &[2, 5, 6], &rules()), [none.clone(), none]);
+        }
+    }
+
+    /// Why process 5 goes on running when it is busy and jobs that just started are too young, with
+    /// each process's name as its command line.
+    fn spared(list: &[Task]) -> Option<&'static str> {
+        let young = os::age(just_now()) + Duration::from_secs(30);
+        let shares = HashMap::from([(5, 100.0)]);
+        let line = |task: &Task| Some(task.name.clone());
+        let found = jobs(list, &shares, &HashSet::new(), 10, &rules(), young, line);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].spared
+    }
+
+    fn just_now() -> u64 {
+        os::started(std::process::id()).unwrap()
+    }
+
+    fn new(pid: u32, ppid: u32, name: &str) -> Task {
+        Task {
+            started: just_now(),
+            path: Some("/home/me/bin/program".to_string()),
+            ..task(pid, ppid, name)
+        }
+    }
+
+    fn shell(task: Task) -> Task {
+        Task {
+            path: Some("/bin/zsh".to_string()),
+            ..task
+        }
+    }
+
+    #[test]
+    fn a_job_under_a_timeout_goes_on() {
+        let list = [
+            task(2, 1, "claude"),
+            task(3, 2, "gtimeout"),
+            task(4, 3, "npm"),
+            task(5, 4, "node"),
+        ];
+        assert_eq!(spared(&list), Some("its timeout would go on counting"));
+        assert_eq!(spared(&[task(5, 1, "node")]), None);
+    }
+
+    #[test]
+    fn a_job_is_as_old_as_the_process_it_began_with() {
+        let young = Some("it started less than 10 minutes ago");
+        let command = [
+            task(2, 1, "claude"),
+            shell(new(3, 2, "zsh -c make")),
+            new(5, 3, "cc"),
+        ];
+        assert_eq!(spared(&command), young);
+        let build = [
+            task(2, 1, "claude"),
+            shell(task(3, 2, "zsh -c make")),
+            new(5, 3, "cc"),
+        ];
+        assert_eq!(spared(&build), None);
+        for prompt in ["-zsh", "zsh", "zsh -il"] {
+            let typed = [shell(task(3, 1, prompt)), new(5, 3, "cc")];
+            assert_eq!(spared(&typed), young, "{prompt}");
         }
     }
 

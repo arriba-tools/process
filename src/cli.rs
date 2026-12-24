@@ -169,6 +169,10 @@ pub struct PauseArgs {
     #[arg(long, value_name = "DURATION", default_value = "2h", value_parser = units::duration)]
     pub at_most: Duration,
 
+    /// Also pause young jobs, and those that turn busy while the command runs
+    #[arg(long)]
+    pub new_jobs: bool,
+
     /// Print the jobs a pause would stop, and stop none
     #[arg(long)]
     pub dry_run: bool,

@@ -40,6 +40,24 @@ while not os.path.exists(sys.argv[1]):
     if time.time() > end: sys.exit(3)
     time.sleep(0.1)";
 
+/// The words of a command that creates `started`, then ends once `done` exists.
+fn between(started: &Path, done: &Path) -> Vec<String> {
+    let words = match cfg!(windows) {
+        true => ["python", "-c", BETWEEN_PY],
+        false => ["sh", "-c", BETWEEN_SH],
+    };
+    let mut words: Vec<String> = words.map(str::to_string).into();
+    words.extend([path(started), path(done)]);
+    words
+}
+
+const BETWEEN_SH: &str = ": > \"$0\"; while [ ! -e \"$1\" ]; do sleep 0.1; done";
+
+const BETWEEN_PY: &str = "\
+import os, sys, time
+open(sys.argv[1], 'w').close()
+while not os.path.exists(sys.argv[2]): time.sleep(0.1)";
+
 const FOR_A_MINUTE: &str = "import time; end = time.time() + 60\nwhile time.time() < end: pass";
 
 /// What a test finds its own job by, apart from the job of another run of the tests.
@@ -237,6 +255,54 @@ fn no_job_is_paused_past_at_most() {
     assert_eq!(code(&output), 0, "{output:?}");
     let said = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(!said.contains("  Paused"), "{said}");
+}
+
+/// Start a pause, then a job for it to find once its command runs. End the command when `met` holds,
+/// given whether the job is paused and how long it has run. Gives what the pause said.
+fn pause_a_later_job(name: &str, option: &[&str], met: impl Fn(bool, Duration) -> bool) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let token = &job_token(name);
+    let (started, done) = (dir.path().join("started"), dir.path().join("done"));
+    let pause = pausing(dir.path(), &["pause", "--full", token, "--above=1%"])
+        .args(option)
+        .arg("--")
+        .args(between(&started, &done))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    until("started", || started.exists());
+    let mut job = busy(token).spawn().unwrap();
+    let since = Instant::now();
+    until("met", || {
+        met(running(dir.path(), token) == 0, since.elapsed())
+    });
+    std::fs::write(&done, "").unwrap();
+    let output = pause.wait_with_output().unwrap();
+    job.kill().unwrap();
+    job.wait().unwrap();
+    assert_eq!(code(&output), 0, "{output:?}");
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn a_job_that_turns_busy_later_goes_on_and_is_listed() {
+    // Long enough for a search, which comes every 5 seconds.
+    let said = pause_a_later_job("later-job", &[], |_, passed| passed.as_secs() >= 10);
+    assert!(
+        said.contains("Turned busy later and left running:"),
+        "{said}"
+    );
+    assert!(!said.contains("  Paused"), "{said}");
+}
+
+#[test]
+fn a_job_that_turns_busy_later_is_paused_with_new_jobs() {
+    let said = pause_a_later_job("new-job", &["--new-jobs"], |paused, passed| {
+        paused && passed.as_secs() >= 2
+    });
+    assert!(said.contains("  Paused"), "{said}");
+    assert!(!said.contains("Turned busy later"), "{said}");
 }
 
 #[test]
