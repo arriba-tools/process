@@ -93,6 +93,30 @@ const SESSIONS: &[&str] = &[
     "zellij",
 ];
 
+/// Programs that play music or video.
+const PLAYERS: &[&str] = &[
+    "audacious",
+    "clementine",
+    "cmus",
+    "deezer",
+    "ffplay",
+    "foobar2000",
+    "kodi",
+    "microsoft.media.player",
+    "mpd",
+    "mpv",
+    "musicbee",
+    "plexamp",
+    "rhythmbox",
+    "spotify",
+    "spotifyd",
+    "strawberry",
+    "tidal",
+    "vlc",
+    "winamp",
+    "wmplayer",
+];
+
 /// Whether a program belongs to the system or is an installed app.
 fn is_system(path: &str) -> bool {
     let path = path.to_lowercase();
@@ -415,6 +439,7 @@ fn is_job(task: &Task) -> bool {
     task.mine
         && !task.stopped
         && !goes_by(task, SESSIONS)
+        && !goes_by(task, PLAYERS)
         && task.path.as_deref().is_some_and(|path| !is_system(path))
 }
 
@@ -803,6 +828,13 @@ mod tests {
             let none = Vec::<u32>::new();
             assert_eq!(found(&list, &[2, 5, 6], &rules()), [none.clone(), none]);
         }
+    }
+
+    #[test]
+    fn a_media_player_is_not_a_job() {
+        assert!(!is_job(&task(5, 1, "Spotify.exe")));
+        assert!(!is_job(&task(5, 1, "vlc")));
+        assert!(is_job(&task(5, 1, "ffmpeg")));
     }
 
     #[test]
