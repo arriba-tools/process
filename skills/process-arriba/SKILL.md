@@ -78,7 +78,8 @@ process-arriba resume
   145 and the job dies. `pause` stops the shell first and resumes it last.
 - The jobs are resumed even when the pause is killed, or after `--at-most`, 2 hours unless set. Run
   `process-arriba resume` if everything it started was killed at once.
-- A time limit on a paused job keeps counting, so keep the command short or split it.
+- A time limit inside a paused job keeps counting, so keep the command short or split it. A job that
+  ends while it is paused is named within seconds.
 - To pause jobs on another machine, run it there, as in `ssh box process-arriba pause -- ./bench`.
 - The options that choose processes work here too, as in `pause --under 4242 --depth 1 -- ./bench`.
 - A job that stands still, in state `T`, may be paused. Run `process-arriba status` before you kill or

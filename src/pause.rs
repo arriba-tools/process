@@ -262,6 +262,8 @@ struct Held {
     ledger: Ledger,
     /// The busy jobs that go on running.
     left: HashSet<Id>,
+    /// The paused processes that have been reported as ended.
+    ended: HashSet<Id>,
     began: Instant,
     released: bool,
 }
@@ -292,6 +294,7 @@ impl Held {
             path,
             ledger,
             left: HashSet::new(),
+            ended: HashSet::new(),
             began: Instant::now(),
             released: false,
         })
@@ -391,6 +394,16 @@ impl Held {
             ),
         }
         Ok(Ok(()))
+    }
+
+    /// Say which paused processes have ended since the last call.
+    fn report_ended(&mut self) {
+        for entry in &self.ledger.paused {
+            if !self.ended.contains(&entry.id) && !entry.id.runs() {
+                self.ended.insert(entry.id);
+                eprintln!("  {} {} ended while paused", entry.id.pid, entry.name);
+            }
+        }
     }
 
     /// Whether `resume` ended this pause early.
@@ -595,6 +608,7 @@ pub fn run(args: &PauseArgs, json: bool) -> Result<ExitCode> {
         if held.released {
             continue;
         }
+        held.report_ended();
         let ended = if held.taken() {
             Some("process-arriba resume ended the pause".to_string())
         } else if held.began.elapsed() >= args.at_most {

@@ -128,6 +128,7 @@ Resumed 2 processes after 41s
 ```
 
 - Jobs that turn busy while the command runs are paused too.
+- Says so within seconds when a job ends while it is paused.
 - Jobs are resumed when the command ends, after `--at-most`, or if process-arriba is killed.
 - Time limits and network connections of a paused job keep running out.
 
